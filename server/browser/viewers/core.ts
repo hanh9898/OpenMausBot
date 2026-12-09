@@ -25,6 +25,7 @@ import type { Tab } from "../tabs.ts";
 import { ACCEPT_OF, chooseOption, cursorAt, editableAt, selectAt, type SelectPopup } from "./popups.ts";
 import { DrawnView, type FrameMetadata } from "./drawn-view.ts";
 import { answerPick, type PagePick } from "./pick.ts";
+import { VerificationFeed } from "./verification.ts";
 import { ViewerHold } from "./hold.ts"; import { covered } from "./cover.ts";
 import { fitsScreen, MIN_WINDOW_WIDTH, requestedSize, VIEWPORT_PRESETS, viewportFor, ZOOM_LIMITS, zoomedLayout, type ViewportSetting } from "./viewport.ts";
 
@@ -37,8 +38,6 @@ const MOTION_WINDOW_MS = 300;
 const MOTION_QUALITY = 50;
 /** The largest frame a viewer may ask for, in device pixels. */
 export const FRAME_CAP_LIMITS = { maxWidth: 7680, maxHeight: 4320 } as const;
-const AGENT_CURSOR_MOVE_MS = 160;
-const AGENT_CURSOR_CLICK_LEAD_MS = 40;
 const TEXT_LIMIT = 10_000;
 const HELD_LIMIT = 64;
 const CURSOR_EVERY_MS = 120;
@@ -58,6 +57,7 @@ export type ViewerOutput =
   | { type: "clipboard"; text: string } | { type: "extensions"; extensions: InstalledExtension[] }
   | { type: "probe"; x: number; y: number; editable: boolean }
   | { type: "picked"; id: string; pick: PagePick | null }
+  | { type: "verification"; caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; png?: string; pointer?: { x: number; y: number; width: number; height: number; phase: "move" | "click" } }
   | { type: "pointer"; phase: "move" | "click"; x: number; y: number; sequence: number }
   | { type: "fileChooser"; id: string; multiple: boolean; accept: string }
   | { type: "fileChooserClosed"; id: string }
@@ -123,7 +123,6 @@ const modifiersOf = (message: Record<string, unknown>) => {
   const value = num(message.modifiers);
   return Number.isInteger(value) && value >= 0 && value < 16 ? value : 0;
 };
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const appliedKey = (size: { width: number; height: number }, zoom: number) => `${size.width}x${size.height}@${zoom}`;
 
@@ -431,7 +430,7 @@ export class ViewerHub {
   #authOffered: { viewer: Viewer; id: string } | null = null;
   #offering: Promise<void> = Promise.resolve();
   readonly #loading = new WeakMap<Tab, boolean>();
-  #pointerSequence = 0;
+  readonly #verification = new VerificationFeed();
   #capturing = new Map<Tab, number>();
   #applied: string | null = null;
   /** The page size and zoom last applied, which viewers map their input with. */
@@ -734,21 +733,12 @@ export class ViewerHub {
     this.broadcast({ type: "popup", tabId: tab.id }, { holderOnly: true });
   }
 
-  /** The agent's pointer glides to where it acts and pulses before a press, for people watching the tab who can see it. */
+  verification(tab: Tab, result: Extract<ViewerOutput, { type: "verification" }>, png?: Buffer, region?: { width: number; height: number }): void {
+    this.#verification.verification(tab, result, this.viewers, viewer => !this.#hold.hides(viewer) && this.controlFor(viewer).canOperate, png, region);
+  }
+
   pointer(tab: Tab): PointerReporter | undefined {
-    const drawing = () => [...this.viewers].filter((viewer) => viewer.tab === tab && viewer.options.pointer);
-    if (drawing().length === 0) return undefined;
-    return async ({ x, y }, phase) => {
-      const show = (next: "move" | "click") => {
-        const sequence = ++this.#pointerSequence;
-        for (const viewer of drawing()) viewer.push({ type: "pointer", phase: next, x, y, sequence });
-      };
-      show("move");
-      await sleep(AGENT_CURSOR_MOVE_MS);
-      if (phase !== "click") return;
-      show("click");
-      await sleep(AGENT_CURSOR_CLICK_LEAD_MS);
-    };
+    return this.#verification.pointer(tab, () => [...this.viewers].filter(viewer => viewer.tab === tab && viewer.options.pointer), () => this.#shown);
   }
 
   /**
@@ -778,6 +768,9 @@ export class ViewerHub {
     const control = this.host.control;
     if (message.type !== "resize" && message.type !== "frameCap") this.host.used();
     switch (message.type) {
+      case "recordingEvidence":
+        this.#verification.setRecording(viewer, message.enabled === true && viewer.options.pointer && viewer.options.frames && !this.#hold.hides(viewer) && control.owner === null);
+        return;
       case "wake":
         await this.host.running().catch(() => viewer.push({ type: "asleep" }));
         return;

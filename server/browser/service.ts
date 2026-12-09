@@ -626,6 +626,7 @@ export class BrowserService {
       health: (tab) => this.#health(profile, tab, botId),
       secretOnPage: (tab) => this.#holds.refuses(profile.session, async () => tab.page.url(), tab.page.targetId),
       saveScreenshot: (data, pageUrl) => this.#saveScreenshot(profile, data, pageUrl),
+      verification: (tab, result, png, region) => profile.hub.verification(tab, { type: "verification", ...result }, png, region),
       downloads: () => run.browser.downloads?.list() ?? [],
       personHolds: () => run.opened.personControl?.holding() ?? false,
     };

@@ -17,6 +17,8 @@ import { MAX_VISIBLE_TEXT_LENGTH } from "./cdp/snapshot.ts";
 import { BROWSER_CONTROL_REFUSAL, type ProfileControl } from "./control.ts";
 import { BrowserControlInterrupted } from "./session-control.ts";
 import { errorResult, pageLabel, snapshotText, textResult, withParts, type ToolResult } from "./shape.ts";
+import { sampleExpression, validateAssertions, verifyBatch, type VerificationSample } from "./verify.ts";
+import { performance } from "node:perf_hooks";
 import type { Tab, TabRegistry } from "./tabs.ts";
 import { targetOf, type ToolCall, type ToolInput } from "./tools.ts";
 
@@ -59,6 +61,7 @@ export interface ToolContext {
   health(tab: Tab): string | null;
   secretOnPage(tab: Tab): Promise<boolean>;
   saveScreenshot(data: Buffer, pageUrl: string): string;
+  verification?(tab: Tab, result: { caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null }, png?: Buffer, region?: { width: number; height: number }): void;
   downloads(): Download[];
   /** Whether the person holds a tab of this browser in the app: the bot's tabs then stay behind theirs. */
   personHolds?(): boolean;
@@ -323,6 +326,44 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
         if (going) await tab.page.navigate(agentUrl(call.input.url!), { readiness: "load", timeoutMs: remaining(context) });
         return textResult(`${dismissed ? `${dismissed}\n` : ""}${pageLabel(describe(tab))}\n${await readText(tab, call.input)}`);
       }, { read });
+    }
+    case "agent_browser_verify": {
+      const tab = tabOf(context, call.input.tab);
+      const invalid = validateAssertions(call.input.assertions);
+      if (invalid) return errorResult(invalid);
+      return act(context, tab, async () => {
+        const safe = async () => {
+          if (context.control.owner !== null || tab.page.auth.pending || tab.page.dialogs.pending || await context.secretOnPage(tab)) throw new DriverError("refused", "Verification is unavailable while authentication or human control is active.");
+        };
+        const loader = tab.page.lifecycle.loaderId;
+        const sample = async () => {
+          await safe();
+          if (tab.page.lifecycle.loaderId !== loader) throw new DriverError("refused", "The page navigated during verification; verify the new page separately.");
+          return valueInWorld<VerificationSample>(tab.page.frames, tab.page.frames.mainFrameId, sampleExpression(call.input.assertions));
+        };
+        let evidencePng: Buffer | undefined;
+        let evidenceRegion: { width: number; height: number } | undefined;
+        const result = await verifyBatch({
+          sample, timeoutMs: Math.min(call.input.timeoutMs ?? 5000, remaining(context)),
+          ...(call.input.evidence !== false ? {
+            capture: async () => {
+              await safe();
+              const shot = await context.paused(tab, () => tab.page.screenshot());
+              await safe();
+              evidenceRegion = shot.region;
+              return { data: shot.data, capturedAtMs: Math.round(performance.now()) };
+            },
+            save: (data: Buffer) => {
+              const path = context.saveScreenshot(data, tab.page.url());
+              evidencePng = data;
+              return path;
+            },
+          } : {}),
+        });
+        const status = result.status as "PASS" | "FAIL" | "ERROR";
+        if (result.evidenceStatus !== "sensitive page") context.verification?.(tab, { caseId: call.input.caseId, status, frameId: result.evidence?.frameId ?? null }, result.evidence ? evidencePng : undefined, result.evidence ? evidenceRegion : undefined);
+        return textResult(JSON.stringify({ caseId: call.input.caseId, tab: tab.id, ...result }));
+      });
     }
     case "agent_browser_screenshot": {
       const tab = tabOf(context, call.input.tab);
