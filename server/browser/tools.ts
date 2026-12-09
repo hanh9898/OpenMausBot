@@ -42,6 +42,18 @@ export const TOOL_INPUTS = {
     maxChars: z.number().int().min(1).max(40_000).optional().describe("At most this many characters. Defaults to 20000."),
     tab: actTab.optional(),
   }),
+  agent_browser_verify: z.object({
+    caseId: z.string().min(1).max(80).regex(/^[a-zA-Z0-9_.-]+$/u),
+    assertions: z.array(z.object({
+      selector: z.string().min(1).max(512).optional().describe("CSS selector in the main document; exactly one match except count and ordered_text."),
+      check: z.enum(["visible", "hidden", "enabled", "disabled", "text", "text_contains", "value", "count", "ordered_text", "url_contains"]),
+      expected: z.string().max(1000).optional(),
+      count: z.number().int().min(0).max(100000).optional(),
+      ordered: z.array(z.string().max(200)).max(50).optional(),
+    }).strict()).min(1).max(25),
+    timeoutMs: z.number().int().min(0).max(15000).optional(),
+    tab: actTab.optional(),
+  }),
   agent_browser_screenshot: z.object({
     fullPage: z.boolean().optional().describe("The whole page, not just the visible part."),
     ref: ref.optional(),
@@ -136,6 +148,7 @@ const DESCRIPTIONS: Record<ToolName, string> = {
   agent_browser_navigate: "Go to an address in the current tab, or go back, forward or reload. Refs from earlier snapshots stop applying to the new page.",
   agent_browser_snapshot: "The page's accessibility tree with element refs, across frames and shadow roots, plus what the page reported. Take one before acting when you have no current refs; refs expire when the page navigates or a person takes control. Capped near 20 KB; it lists what it left out.",
   agent_browser_read: "The page's visible text, or one element's, for reading long content or a single value such as a price. Pass offset to read on.",
+  agent_browser_verify: "Verify a batch of functional UI expectations in one read-only call on an authorized test page. All must hold in the same sample. Returns compact PASS/FAIL and mismatch details; no screenshots or image tokens. CSS selectors only; use ordered_text for table row order. Do not use on sign-in or pages containing secrets.",
   agent_browser_screenshot: "A PNG of the visible page, the whole page, or one element; its answer says how the picture's pixels map to the page's CSS pixels, which change when a person resizes the panel watching the browser. Use it when the tree is not enough to see the page.",
   agent_browser_click: "Click one element by ref (preferred) or selector, or a point. Waits until the element is visible, still and not covered. Returns early when the click opens a dialog.",
   agent_browser_fill: "Clear a text field and put text in it, as a paste would. Set submit to press Enter afterwards.",

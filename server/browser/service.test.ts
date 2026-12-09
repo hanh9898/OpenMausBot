@@ -67,11 +67,11 @@ function setup(options: Partial<BrowserServiceOptions> = {}, startUrls?: string[
 }
 
 describe("the bots' browser tools", () => {
-  it("advertises 21 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
+  it("advertises 22 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
     const { service, target } = setup();
     const listed = await service.agentRpc(target, "tools/list", {}) as { tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }> };
     expect(listed.tools.map((tool) => tool.name)).toEqual(TOOL_LIST.map((tool) => tool.name));
-    expect(listed.tools).toHaveLength(22);
+    expect(listed.tools).toHaveLength(23);
     for (const tool of listed.tools) {
       for (const owned of ["session", "extraArgs", "headed", "path", "allowedDomains"]) expect(tool.inputSchema.properties ?? {}).not.toHaveProperty(owned);
     }
@@ -95,6 +95,17 @@ describe("the bots' browser tools", () => {
     const clicked = text(await call("agent_browser_click", { ref: "e2" }));
     expect(clicked).toContain("Clicked e2.");
     expect(clicked).toContain(`Text that appeared on the page: "Hello".`);
+  });
+
+  it("runs a verification batch through the native tool path without capturing an image", async () => {
+    const { call, text } = setup();
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    const result = await call("agent_browser_verify", { caseId: "form-01", assertions: [{ selector: "#go", check: "count", count: 1 }, { selector: "#missing", check: "count", count: 0 }], timeoutMs: 500 });
+    expect(result.isError).toBeUndefined();
+    const parsed = JSON.parse(result.content[0]!.text!);
+    expect(parsed).toMatchObject({ caseId: "form-01", status: "PASS", results: [{status:"PASS",actual:1},{status:"PASS",actual:0}], evidence: null });
+    expect(result.content.every(part => part.type === "text")).toBe(true);
+    expect(text(await call("agent_browser_verify", { caseId: "bad", assertions: [{ check: "count", count: 1 }] }))).toContain("selector required");
   });
 
   it("accepts the names agent-browser advertised, with their arguments", async () => {
