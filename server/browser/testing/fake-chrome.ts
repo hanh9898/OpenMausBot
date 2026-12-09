@@ -270,6 +270,14 @@ export class FakeChrome implements CdpTransport {
       if (!lagging || page.emulated || lagging.measures-- <= 0) return [viewport.width, viewport.height];
       return [lagging.width, lagging.height];
     }
+    if (expression.includes("function sampleAssertions") && expression.includes("querySelectorAll")) {
+      const start = expression.lastIndexOf(")([");
+      const checks = JSON.parse(expression.slice(start + 2, -1)) as Array<{ selector?: string; check: string; count?: number }>;
+      return { sensitive: false, results: checks.map((check, index) => {
+        const count = page.elements.filter(element => element.selector === check.selector).length;
+        return { index: index + 1, status: check.check === "count" && count === check.count ? "PASS" : "FAIL", actual: count };
+      }) };
+    }
     if (expression === "devicePixelRatio") return this.dpr;
     if (expression === "document.readyState") return "complete";
     if (expression === "document.title") return page.title;

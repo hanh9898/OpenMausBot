@@ -5,6 +5,11 @@
 // apps/server/src/preview/ServerBrowser.ts (dropTab, adoptPopup, saveDownload, closeIdleAgentTabs), MIT License,
 // Copyright (c) 2026 T3 Tools Inc. (full text in third_party/t3-code/LICENSE); modified: a Chrome per profile behind the
 // CDP driver instead of Playwright contexts, and OpenMausBot's idle close, caps and person/bot control rules.
+import type { BrowserEvidence } from "../browser-evidence.ts";
+import type { StepContext } from "../browser-steps.ts";
+import { NativeEvidenceRuns, RECORDED_NATIVE_ACTIONS, writeNativeStep } from "./native-evidence.ts";
+import type { TurnOwner } from "../turn-resources.ts";
+import { recordVerification } from "./verification-evidence.ts";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -62,6 +67,8 @@ const MAX_CLOSED_TEMP_PROFILES = 32;
 
 export interface BrowserServiceOptions {
   dataDir: string;
+  evidence?: BrowserEvidence;
+  recordingAllowed?(run: StepContext): boolean;
   backend(key: string): Backend;
   /** Browsers running at once on this server. */
   maxRunning: number;
@@ -159,6 +166,7 @@ function reopenedNote(reopened: NonNullable<Reopened>, temporary: boolean): stri
 }
 
 export class BrowserService {
+  readonly #evidenceRuns?: NativeEvidenceRuns;
   readonly #options: Required<Pick<BrowserServiceOptions, "callBudgetMs" | "laneWaitMs" | "takeoverMs" | "capacityWaitMs">> & BrowserServiceOptions;
   readonly #profiles = new Map<string, ProfileState>();
   readonly #lanes = new BrowserLanes();
@@ -171,6 +179,7 @@ export class BrowserService {
   readonly #lastCookieSnapshot = new Map<string, number>();
 
   constructor(options: BrowserServiceOptions) {
+    this.#evidenceRuns = options.evidence ? new NativeEvidenceRuns(options.evidence) : undefined;
     this.#options = { callBudgetMs: BROWSER_CALL_DEFAULTS.callBudgetMs, laneWaitMs: BROWSER_CALL_DEFAULTS.laneWaitMs, takeoverMs: 15_000, capacityWaitMs: CAPACITY_WAIT_MS, ...options };
     this.#scrub = options.scrub ?? scrubHeldSecrets;
   }
@@ -483,9 +492,25 @@ export class BrowserService {
     await Promise.all(this.profiles().map((profile) => this.#stop(profile, null)));
   }
 
+  finishEvidenceRun(owner: TurnOwner): Promise<void> {
+    return this.#evidenceRuns?.finish(owner) ?? Promise.resolve();
+  }
+
+  #canRecord(steps: StepContext): boolean {
+    return steps.record && this.#options.recordingAllowed?.(steps) !== false;
+  }
+
+  async #recordAction(steps: StepContext, tool: string, result: ToolResult, assertActive?: () => void): Promise<void> {
+    if (!this.#options.evidence || !this.#evidenceRuns?.active(steps) || !this.#canRecord(steps) || !RECORDED_NATIVE_ACTIONS.has(tool)) return;
+    try {
+      assertActive?.();
+      await writeNativeStep(this.#options.evidence, steps, { kind: "browser_action", action: tool, ok: !result.isError });
+    } catch { /* Recording does not change the action result. */ }
+  }
+
   // Bot calls.
 
-  async agentRpc(target: BrowserTarget, method: "tools/list" | "tools/call", params: unknown, beforeDispatch?: () => void, botId?: string): Promise<unknown> {
+  async agentRpc(target: BrowserTarget, method: "tools/list" | "tools/call", params: unknown, beforeDispatch?: () => void, botId?: string, stepContext?: StepContext): Promise<unknown> {
     if (method === "tools/list") return { tools: TOOL_LIST.map((tool) => ({ ...tool })) };
     if (method !== "tools/call") throw new Error("Unsupported browser method.");
     const profile = this.profile(target);
@@ -496,7 +521,7 @@ export class BrowserService {
     const started = performance.now();
     let result: ToolResult | null;
     try {
-      const work = () => this.#call(profile, params, deadline, beforeDispatch, botId);
+      const work = () => this.#call(profile, params, deadline, beforeDispatch, botId, stepContext);
       const call = name === RESTART_TOOL || profile.control.uncertain ? work() : this.#lanes.run(profile.key, work, this.#options.laneWaitMs);
       result = await this.#withinBudget(profile, name, call, deadline);
     } finally {
@@ -526,7 +551,7 @@ export class BrowserService {
     return profile.control.lostCall === null ? errorResult(BROWSER_STUCK) : lostCallResult(call);
   }
 
-  async #call(profile: ProfileState, params: unknown, deadline: number, beforeDispatch?: () => void, botId?: string): Promise<ToolResult> {
+  async #call(profile: ProfileState, params: unknown, deadline: number, beforeDispatch?: () => void, botId?: string, steps?: StepContext): Promise<ToolResult> {
     const name = toolNameOf(params);
     const control = profile.control;
     if (name === RESTART_TOOL) {
@@ -560,7 +585,11 @@ export class BrowserService {
     if (paneTab && run.opened.personControl?.held(paneTab.page.targetId) && !readsDuringHold(parsed.call)) return errorResult(PERSON_HOLDS_TAB);
     control.call = parsed.call.name;
     try {
-      const result = await executeTool(this.#context(profile, run, deadline, botId), parsed.call);
+      if (steps && this.#evidenceRuns) {
+        if (this.#canRecord(steps)) await this.#evidenceRuns.begin(steps, (active) => profile.hub.recordingRun(active));
+        else await this.#evidenceRuns.finish(steps);
+      }
+      const result = await executeTool(this.#context(profile, run, deadline, botId, steps, beforeDispatch), parsed.call);
       if (
         !profile.temporary &&
         !run.closing &&
@@ -581,6 +610,7 @@ export class BrowserService {
         ).catch(() => undefined);
       }
       beforeDispatch?.();
+      if (steps) await this.#recordAction(steps, parsed.call.name, result, beforeDispatch);
       return shapeResult(result, parsed.call.name);
     } catch (error) {
       if (isUnanswered(error)) {
@@ -611,7 +641,7 @@ export class BrowserService {
     }
   }
 
-  #context(profile: ProfileState, run: Running, deadline: number, botId?: string): ToolContext {
+  #context(profile: ProfileState, run: Running, deadline: number, botId?: string, steps?: StepContext, assertActive?: () => void): ToolContext {
     return {
       control: profile.control,
       tabs: profile.tabs,
@@ -626,6 +656,14 @@ export class BrowserService {
       health: (tab) => this.#health(profile, tab, botId),
       secretOnPage: (tab) => this.#holds.refuses(profile.session, async () => tab.page.url(), tab.page.targetId),
       saveScreenshot: (data, pageUrl) => this.#saveScreenshot(profile, data, pageUrl),
+      verificationRecording: steps ? Boolean(this.#options.evidence && this.#canRecord(steps)) : this.#options.evidence ? false : undefined,
+      recordVerification: steps && this.#canRecord(steps) && this.#options.evidence ? async (report, png) => {
+        assertActive?.();
+        if (!this.#canRecord(steps) || !this.#evidenceRuns?.active(steps)) return null;
+        const kept = await recordVerification(this.#options.evidence!, steps, report, png);
+        return kept ? { step: kept.step, runId: steps.generation, imageUrl: kept.image ? `/api/threads/${steps.threadId}/evidence/${steps.generation}/${kept.image}` : null, imageSkipped: kept.imageSkipped } : null;
+      } : undefined,
+      verification: (tab, result, png, region) => profile.hub.verification(tab, { type: "verification", ...result }, png, region),
       downloads: () => run.browser.downloads?.list() ?? [],
       personHolds: () => run.opened.personControl?.holding() ?? false,
     };

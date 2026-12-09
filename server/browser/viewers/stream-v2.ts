@@ -150,7 +150,11 @@ class StreamSession {
     if (output.type === "control") this.#heldElsewhere = output.held && !output.owned;
     const message = wireMessage(output);
     if (!message) return;
-    const text = JSON.stringify(message);
+    let text = JSON.stringify(message);
+    if (output.type === "verification" && output.png && !this.#fits(Buffer.byteLength(text))) {
+      const { png: _png, pointer: _pointer, ...marker } = output;
+      text = JSON.stringify(marker);
+    }
     if (!this.#fits(Buffer.byteLength(text))) {
       this.kill();
       return;

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
+import { BrowserEvidence } from "../browser-evidence.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { profileDir } from "./chrome/profile.ts";
 import { forbiddenCommand } from "./cdp/testing/real-chrome.ts";
@@ -11,6 +12,7 @@ import { REDDIT_REFUSAL } from "./egress/reddit.ts";
 import { BROWSER_STARTING, BrowserService, type BrowserServiceOptions } from "./service.ts";
 import type { Backend } from "./backends.ts";
 import { FakeBackend, FakeChrome, type FakeDocument, type FakePage } from "./testing/fake-chrome.ts";
+import type { ViewerOutput } from "./viewers/core.ts";
 import { TOOL_LIST } from "./tools.ts";
 
 const folders: string[] = [];
@@ -67,11 +69,11 @@ function setup(options: Partial<BrowserServiceOptions> = {}, startUrls?: string[
 }
 
 describe("the bots' browser tools", () => {
-  it("advertises 21 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
+  it("advertises 22 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
     const { service, target } = setup();
     const listed = await service.agentRpc(target, "tools/list", {}) as { tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }> };
     expect(listed.tools.map((tool) => tool.name)).toEqual(TOOL_LIST.map((tool) => tool.name));
-    expect(listed.tools).toHaveLength(22);
+    expect(listed.tools).toHaveLength(23);
     for (const tool of listed.tools) {
       for (const owned of ["session", "extraArgs", "headed", "path", "allowedDomains"]) expect(tool.inputSchema.properties ?? {}).not.toHaveProperty(owned);
     }
@@ -95,6 +97,63 @@ describe("the bots' browser tools", () => {
     const clicked = text(await call("agent_browser_click", { ref: "e2" }));
     expect(clicked).toContain("Clicked e2.");
     expect(clicked).toContain(`Text that appeared on the page: "Hello".`);
+  });
+
+  it("runs a verification batch through the native tool path and returns only a local evidence reference", async () => {
+    const { call, text } = setup();
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    const result = await call("agent_browser_verify", { caseId: "form-01", assertions: [{ selector: "#go", check: "count", count: 1 }, { selector: "#missing", check: "count", count: 0 }], timeoutMs: 500 });
+    expect(result.isError).toBeUndefined();
+    const parsed = JSON.parse(result.content[0]!.text!);
+    expect(parsed).toMatchObject({ caseId: "form-01", status: "PASS", results: [{status:"PASS",actual:1},{status:"PASS",actual:0}], evidence: {frameId:expect.any(String),path:expect.any(String)} });
+    expect(existsSync(parsed.evidence.path)).toBe(true);
+    expect(result.content.every(part => part.type === "text")).toBe(true);
+    expect(text(await call("agent_browser_verify", { caseId: "bad", assertions: [{ check: "count", count: 1 }] }))).toContain("selector required");
+  });
+
+  it("writes verification evidence only to the opted-in conversation and generation", async () => {
+    const root=mkdtempSync(join(tmpdir(),"omb-native-evidence-")); folders.push(root);
+    const evidence=new BrowserEvidence({root});
+    let allowed = true;
+    const {service,target,call}=setup({evidence,recordingAllowed:()=>allowed});
+    const run={botId:"bot-a",botName:"Tester",threadId:"thread-test",generation:"run-123456",turnId:()=>"turn",record:false};
+    await call("agent_browser_open",{url:"https://example.com/form"});
+    const outputs: ViewerOutput[] = [];
+    const viewer = await service.attachViewer(target, { owner: "local-owner", canOperate: true, maxWidth: 1000, maxHeight: 800, pace: "hi", authPrompts: true }, output => {
+      outputs.push(output);
+      if (output.type === "frame") output.ack();
+    });
+    const params={name:"agent_browser_verify",arguments:{caseId:"QA-01",assertions:[{selector:"#go",check:"count",count:1}],timeoutMs:500}};
+    const off=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",run) as {content:Array<{text:string}>};
+    expect(JSON.parse(off.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
+    expect(evidence.list(run.threadId).steps).toEqual([]);
+    expect(outputs.filter(output => output.type === "recordingRun")).toEqual([{type:"recordingRun",run:null}]);
+    const missing=await service.agentRpc(target,"tools/call",params,undefined,"bot-a") as {content:Array<{text:string}>};
+    expect(JSON.parse(missing.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
+    const on=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
+    const result=JSON.parse(on.content[0]!.text);
+    expect(result).toMatchObject({status:"PASS",runId:run.generation,recordedStep:expect.any(Number),evidence:{path:expect.stringContaining("/api/threads/thread-test/evidence/")}});
+    expect(outputs.find(output=>output.type==="recordingRun" && output.run!==null)).toEqual({type:"recordingRun",run:{threadId:run.threadId,runId:run.generation}});
+    expect(outputs.find(output=>output.type==="verification" && output.reference)).toMatchObject({reference:{runId:run.generation,recordedStep:result.recordedStep}});
+    await service.agentRpc(target,"tools/call",{name:"agent_browser_click",arguments:{selector:"#go"}},undefined,"bot-a",{...run,record:true});
+    allowed=false;
+    const revoked=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
+    expect(JSON.parse(revoked.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
+    await service.finishEvidenceRun(run);
+    expect(outputs.filter(output=>output.type==="recordingRun").at(-1)).toEqual({type:"recordingRun",run:null});
+    await viewer.close();
+    const entries=evidence.list(run.threadId).steps;
+    expect(entries.map(step=>step.kind)).toEqual(["run_start","verification","browser_action","run_end"]);
+    expect(evidence.list("other").steps).toEqual([]);
+  });
+
+  it("does not fall back to a profile screenshot when the evidence store is unavailable", async () => {
+    const { service, target, call } = setup();
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    const run = { botId: "bot-a", botName: "Tester", threadId: "thread-test", generation: "run-123456", turnId: () => "turn", record: true };
+    const params = { name: "agent_browser_verify", arguments: { caseId: "QA-01", assertions: [{ selector: "#go", check: "count", count: 1 }], timeoutMs: 500 } };
+    const reply = await service.agentRpc(target, "tools/call", params, undefined, "bot-a", run) as { content: Array<{ text: string }> };
+    expect(JSON.parse(reply.content[0]!.text)).toMatchObject({ status: "PASS", evidence: null });
   });
 
   it("accepts the names agent-browser advertised, with their arguments", async () => {

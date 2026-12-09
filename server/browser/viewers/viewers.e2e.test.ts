@@ -1,6 +1,12 @@
 // People's views of a bot's browser on real Chrome: the page fills the panel at the screen's real scale, frames wait
 // for acknowledgements, the bot's clicks land where they aim while people watch, no window outgrows its screen, and a
 // phone's v1 session matches the golden recorded on agent-browser.
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { BrowserEvidence } from "../../browser-evidence.ts";
+import { removeTempDir } from "../../testing/cleanup.ts";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { hostTimeout } from "../../testing/host-timeout.ts";
@@ -87,6 +93,59 @@ suite("viewers of the new browser on real Chrome", () => {
 
   const pageSize = (target: BrowserTarget) => real.peek<[number, number, number]>(target, "[innerWidth, innerHeight, devicePixelRatio]");
   const same = (expected: unknown[]) => (actual: unknown[]) => JSON.stringify(actual) === JSON.stringify(expected);
+
+  it("delivers the identical verification PNG only to the opted-in local test viewer", async () => {
+    const target = await opened(fx.page("/qa-verify", '<!doctype html><button id="save" onclick="document.querySelector(\'#status\').textContent=\'Saved\';this.disabled=true">Save</button><p id="status">Ready</p>'));
+    const recording = await watch(target, { size: { width: 1280, height: 800 } });
+    const ordinary = await watch(target, {});
+    await recording.viewer.input({type:"recordingEvidence",enabled:true});
+    expect((await real.call(target, "agent_browser_click", {selector:"#save"})).isError).toBeUndefined();
+    const result = await real.call(target, "agent_browser_verify", {caseId:"save-001", assertions:[{selector:"#status",check:"text",expected:"Saved"},{selector:"#save",check:"disabled"}],timeoutMs:3000});
+    expect(result.isError, real.text(result)).toBeUndefined();
+    const report = JSON.parse(result.content[0]!.text!);
+    expect(report.status).toBe("PASS");
+    const marker = recording.outputs.find((event): event is Extract<ViewerOutput,{type:"verification"}> => event.type==="verification" && event.caseId==="save-001");
+    expect(marker?.png).toBeDefined();
+    const data = Buffer.from(marker!.png!, "base64");
+    expect(data.equals(readFileSync(report.evidence.path))).toBe(true);
+    expect(createHash("sha256").update(data).digest("hex").slice(0,20)).toBe(report.evidence.frameId);
+    expect(ordinary.outputs.find(event => event.type==="verification")).not.toHaveProperty("png");
+    await recording.viewer.close();
+    await ordinary.viewer.close();
+  }, hostTimeout(90_000));
+
+  it("keeps several real test cases in one evidence run and releases the local recording scope", async () => {
+    const root = mkdtempSync(join(tmpdir(), "omb-real-evidence-"));
+    const evidence = new BrowserEvidence({ root });
+    let isolated: RealService | undefined;
+    try {
+      isolated = await startService({ screen: SCREEN, evidence });
+      const target = { session: "test-run", key: "bot:test-run" };
+      const run = { botId: "test", botName: "Test", threadId: "fixture-thread", generation: "fixture-run", turnId: () => "test-turn", record: true };
+      const call = (name: string, args: Record<string, unknown>) => isolated!.service.agentRpc(target, "tools/call", { name, arguments: args }, undefined, run.botId, run) as ReturnType<RealService["call"]>;
+      const url = fx.page("/qa-run", `<!doctype html><button id="save" onclick="document.getElementById('status').textContent='Saved'">Save</button><p id="status">Ready</p>`);
+      expect((await call("agent_browser_open", { url })).isError).toBeUndefined();
+      const outputs: ViewerOutput[] = [];
+      const viewer = await isolated.service.attachViewer(target, { owner: "local-owner", canOperate: true, maxWidth: 1280, maxHeight: 800 }, output => {
+        if (output.type === "frame") output.ack();
+        else outputs.push(output);
+      });
+      expect(outputs).toContainEqual({ type: "recordingRun", run: { threadId: run.threadId, runId: run.generation } });
+      await viewer.input({ type: "recordingEvidence", enabled: true });
+      expect((await call("agent_browser_click", { selector: "#save" })).isError).toBeUndefined();
+      for (const [caseId, expected, status] of [["saved", "Saved", "PASS"], ["wrong", "Wrong", "FAIL"]] as const) {
+        const reply = await call("agent_browser_verify", { caseId, assertions: [{ selector: "#status", check: "text", expected }], timeoutMs: 800 });
+        const report = JSON.parse(reply.content[0]!.text!);
+        expect(report).toMatchObject({ caseId, status, runId: run.generation, recordedStep: expect.any(Number) });
+        const step = evidence.list(run.threadId, { generation: run.generation }).steps.find(step => step.step === report.recordedStep);
+        expect(step).toMatchObject({ caseId, status });
+      }
+      await isolated.service.finishEvidenceRun(run);
+      expect(outputs.filter(output => output.type === "recordingRun").at(-1)).toEqual({ type: "recordingRun", run: null });
+      expect(evidence.list(run.threadId).steps.filter(step => step.kind === "verification")).toHaveLength(2);
+      await viewer.close();
+    } finally { await isolated?.close(); await removeTempDir(root); }
+  }, hostTimeout(90_000));
 
   it("fills the panel: the page takes the viewer's shape at a desktop's width, frames come at the screen's scale, and 1280x800 returns when it leaves", async () => {
     const target = await opened();

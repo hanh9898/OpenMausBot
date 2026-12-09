@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
@@ -59,6 +60,28 @@ async function setup({ pageLimit = null, document = PAGE, holdLimits, display = 
 }
 
 describe("the page fills the panel", () => {
+  it("links verification evidence to authorized streamed viewers only", async () => {
+    const { watch, call } = await setup();
+    const active = await watch();
+    const passive = await watch();
+    const old = await watch({ pointer:false });
+    await active.viewer.input({type:"recordingEvidence",enabled:true});
+    const result = await call("agent_browser_verify", { caseId:"QA-01", assertions:[{selector:"#unknown",check:"count",count:0}],timeoutMs:500 });
+    expect(result.isError).toBeUndefined();
+    const message = active.outputs.find(output=>output.type==="verification");
+    expect(message).toMatchObject({type:"verification",caseId:"QA-01",status:"PASS",frameId:expect.any(String),png:expect.any(String)});
+    const report = JSON.parse(result.content[0]!.text!);
+    if (message?.type !== "verification" || !message.png) throw new Error("Missing verification frame");
+    const data = Buffer.from(message.png, "base64");
+    expect(data.equals(readFileSync(report.evidence.path))).toBe(true);
+    expect(createHash("sha256").update(data).digest("hex").slice(0,20)).toBe(report.evidence.frameId);
+    expect(passive.outputs.find(output=>output.type==="verification")).not.toHaveProperty("png");
+    await active.viewer.input({type:"recordingEvidence",enabled:false});
+    await call("agent_browser_verify",{caseId:"QA-02",assertions:[{selector:"#unknown",check:"count",count:0}],timeoutMs:500});
+    expect(active.outputs.find(output=>output.type==="verification" && output.caseId==="QA-02")).not.toHaveProperty("png");
+    expect(old.outputs.some(output=>output.type==="verification")).toBe(false);
+  });
+
   it("is 1280x800 with nobody watching, the viewer's panel shape at a desktop's width at least while one watches, and 1280x800 again when it leaves", async () => {
     const { watch, chrome } = await setup();
     expect(chrome().viewport).toEqual(UNATTACHED_VIEWPORT);
