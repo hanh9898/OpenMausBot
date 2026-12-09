@@ -52,7 +52,7 @@ export const TOOL_INPUTS = {
       ordered: z.array(z.string().max(200)).max(50).optional(),
     }).strict()).min(1).max(25),
     timeoutMs: z.number().int().min(0).max(15000).optional(),
-    evidence: z.boolean().optional().describe("Save one local viewport PNG for this batch on an authorized non-sensitive test page. Defaults to true."),
+    evidence: z.boolean().optional().describe("Capture one viewport PNG for this batch when Record browser steps is enabled. Defaults to true."),
     tab: actTab.optional(),
   }),
   agent_browser_screenshot: z.object({
@@ -149,7 +149,7 @@ const DESCRIPTIONS: Record<ToolName, string> = {
   agent_browser_navigate: "Go to an address in the current tab, or go back, forward or reload. Refs from earlier snapshots stop applying to the new page.",
   agent_browser_snapshot: "The page's accessibility tree with element refs, across frames and shadow roots, plus what the page reported. Take one before acting when you have no current refs; refs expire when the page navigates or a person takes control. Capped near 20 KB; it lists what it left out.",
   agent_browser_read: "The page's visible text, or one element's, for reading long content or a single value such as a price. Pass offset to read on.",
-  agent_browser_verify: "Verify a batch of functional UI expectations in one read-only call on an authorized test page. All must hold in the same sample. Returns compact PASS/FAIL, mismatch details and optional local evidence path; no image tokens. CSS selectors only; use ordered_text for table row order. Do not use on sign-in or pages containing secrets.",
+  agent_browser_verify: "Verify a batch of functional UI expectations in one read-only call on an authorized test page. All must hold in the same sample. Returns compact PASS/FAIL, mismatch details and optional stored evidence reference when Record browser steps is enabled; no image tokens. CSS selectors only; use ordered_text for table row order. Do not use on sign-in or pages containing secrets.",
   agent_browser_screenshot: "A PNG of the visible page, the whole page, or one element; its answer says how the picture's pixels map to the page's CSS pixels, which change when a person resizes the panel watching the browser. Use it when the tree is not enough to see the page.",
   agent_browser_click: "Click one element by ref (preferred) or selector, or a point. Waits until the element is visible, still and not covered. Returns early when the click opens a dialog.",
   agent_browser_fill: "Clear a text field and put text in it, as a paste would. Set submit to press Enter afterwards.",

@@ -6,7 +6,9 @@ import { join } from "node:path";
 
 import type { BrowserLive } from "../browser-live.ts";
 import type { BrowserRuntime, BrowserSpawnSpec } from "../browser-runtime.ts";
+import type { TurnResources } from "../turn-resources.ts";
 import type { StepContext } from "../browser-steps.ts";
+import type { BrowserEvidence } from "../browser-evidence.ts";
 import type { LoginBrowserInput } from "../login-fill.ts";
 import { LocalBackend, type Backend } from "./backends.ts";
 import { sandboxDisabled } from "./chrome/host-setup.ts";
@@ -48,8 +50,15 @@ export function profileKey(botId: string, session: string, profile: { guest: boo
 const MAX_RUNNING: Record<HostKind, number> = { desktop: 6, server: 4, container: 2 };
 const SWEEP_MS = 60_000;
 
+export function nativeEvidenceOptions(evidence: BrowserEvidence | null | undefined, recordingAllowed: (run: StepContext) => boolean, turnResources: Partial<Pick<TurnResources, "onRelease">>): Pick<ChromeEngineOptions, "evidence" | "recordingAllowed" | "turnResources"> {
+  return { evidence: evidence ?? undefined, recordingAllowed, turnResources };
+}
+
 export interface ChromeEngineOptions {
   dataDir: string;
+  evidence?: BrowserEvidence;
+  recordingAllowed?(run: StepContext): boolean;
+  turnResources?: Partial<Pick<TurnResources, "onRelease">>;
   host: HostKind;
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
@@ -133,6 +142,8 @@ export class ChromeEngine {
     const maxRunning = Number(env.OMB_BROWSER_MAX_RUNNING) || MAX_RUNNING[options.host];
     this.service = new BrowserService({
       dataDir: options.dataDir,
+      evidence: options.evidence,
+      recordingAllowed: options.recordingAllowed,
       backend: () => backendFor(backend, options.pane),
       maxRunning,
       idleMs: options.idleMs,
@@ -140,6 +151,9 @@ export class ChromeEngine {
       egressNotice: options.egressNotice,
       ...(options.releaseEgress ? { releaseEgress: options.releaseEgress } : {}),
       ...(options.log ? { log: options.log } : {}),
+    });
+    options.turnResources?.onRelease?.((resource, owner) => {
+      if (resource.startsWith("browser:")) void this.service.finishEvidenceRun(owner).catch(() => undefined);
     });
     this.live = new LiveV1({ service: this.service, target: (session) => this.target(session) });
     this.stream = new StreamV2({ service: this.service });
@@ -332,7 +346,7 @@ export class RuntimeRouter {
     } : beforeDispatch;
     let result: unknown;
     try {
-      result = await (target ? this.#chrome.service.agentRpc(target, method, params, dispatch, ctx?.botId) : this.#old.agentRpc(session, spec, method, params, dispatch, ctx));
+      result = await (target ? this.#chrome.service.agentRpc(target, method, params, dispatch, ctx?.botId, ctx) : this.#old.agentRpc(session, spec, method, params, dispatch, ctx));
     } catch (error) {
       if (error instanceof ClaimRefused) return refuse(error.message);
       const reason = botReason(error instanceof Error ? error.message : "");

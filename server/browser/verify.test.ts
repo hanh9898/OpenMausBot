@@ -31,6 +31,14 @@ describe("deterministic verification", () => {
     expect(sampleAssertions([{selector:"input",check:"value",expected:"secret"}])).toEqual({sensitive:true,results:[]});
     document.body.innerHTML="";
   });
+  it("refuses uninspectable frames and password fields in open shadow roots", () => {
+    document.body.innerHTML = "<iframe></iframe>";
+    expect(sampleAssertions([]).sensitive).toBe(true);
+    document.body.innerHTML = "<div></div>";
+    document.body.firstElementChild!.attachShadow({ mode: "open" }).innerHTML = '<input type="password">';
+    expect(sampleAssertions([]).sensitive).toBe(true);
+    document.body.innerHTML = "";
+  });
   it("requires all assertions to hold together, not at separate times",async()=>{
     const sample=vi.fn().mockResolvedValueOnce(partial).mockResolvedValueOnce(other).mockResolvedValue(partial);
     const result=await verifyBatch({sample,timeoutMs:250,...clock()});

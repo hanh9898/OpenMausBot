@@ -1,7 +1,7 @@
 // Deterministic functional UI checks. No browser actions, network, arbitrary JS, or image inputs.
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import type { Document as TestDocument, Element, HTMLElement, HTMLInputElement as InputElementType, HTMLSelectElement as SelectElementType, HTMLTextAreaElement as TextAreaElementType, Window } from "happy-dom";
+import type { Document as TestDocument, ShadowRoot, Element, HTMLElement, HTMLInputElement as InputElementType, HTMLSelectElement as SelectElementType, HTMLTextAreaElement as TextAreaElementType, Window } from "happy-dom";
 // These names are supplied by Chrome's isolated world when the fixed function runs there.
 declare const document: TestDocument;
 declare const location: { href: string };
@@ -30,7 +30,16 @@ export function validateAssertions(assertions: Assertion[]): string | null {
 
 /** Runs synchronously within one isolated-world DOM reading. No page values are returned for input or URL assertions. */
 export function sampleAssertions(assertions: Assertion[]): VerificationSample {
-  const sensitive = !!document.querySelector('input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"]');
+  const sensitiveSelector = 'input[type="password"],input[autocomplete="one-time-code"],input[autocomplete^="cc-"],input[name*="password" i],input[name*="otp" i],input[name*="secret" i]';
+  // Conservatively refuse unknown frame contents and inspect open shadow roots.
+  const containsSensitive = (root: TestDocument | ShadowRoot): boolean => {
+    if (root.querySelector(sensitiveSelector) || root.querySelector("iframe,frame")) return true;
+    for (const el of root.querySelectorAll("*")) {
+      if (el.shadowRoot && containsSensitive(el.shadowRoot)) return true;
+    }
+    return false;
+  };
+  const sensitive = containsSensitive(document);
   if (sensitive) return { sensitive: true, results: [] };
   const normalize = (text: string) => text.replace(/\s+/gu, " ").trim();
   const isVisible = (el: Element) => {

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
+import { BrowserEvidence } from "../browser-evidence.ts";
 import { removeTempDir } from "../testing/cleanup.ts";
 import { profileDir } from "./chrome/profile.ts";
 import { forbiddenCommand } from "./cdp/testing/real-chrome.ts";
@@ -107,6 +108,32 @@ describe("the bots' browser tools", () => {
     expect(existsSync(parsed.evidence.path)).toBe(true);
     expect(result.content.every(part => part.type === "text")).toBe(true);
     expect(text(await call("agent_browser_verify", { caseId: "bad", assertions: [{ check: "count", count: 1 }] }))).toContain("selector required");
+  });
+
+  it("writes verification evidence only to the opted-in conversation and generation", async () => {
+    const root=mkdtempSync(join(tmpdir(),"omb-native-evidence-")); folders.push(root);
+    const evidence=new BrowserEvidence({root});
+    let allowed = true;
+    const {service,target,call}=setup({evidence,recordingAllowed:()=>allowed});
+    const run={botId:"bot-a",botName:"Tester",threadId:"thread-test",generation:"run-123456",turnId:()=>"turn",record:false};
+    await call("agent_browser_open",{url:"https://example.com/form"});
+    const params={name:"agent_browser_verify",arguments:{caseId:"QA-01",assertions:[{selector:"#go",check:"count",count:1}],timeoutMs:500}};
+    const off=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",run) as {content:Array<{text:string}>};
+    expect(JSON.parse(off.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
+    expect(evidence.list(run.threadId).steps).toEqual([]);
+    const missing=await service.agentRpc(target,"tools/call",params,undefined,"bot-a") as {content:Array<{text:string}>};
+    expect(JSON.parse(missing.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
+    const on=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
+    const result=JSON.parse(on.content[0]!.text);
+    expect(result).toMatchObject({status:"PASS",runId:run.generation,recordedStep:expect.any(Number),evidence:{path:expect.stringContaining("/api/threads/thread-test/evidence/")}});
+    await service.agentRpc(target,"tools/call",{name:"agent_browser_click",arguments:{selector:"#go"}},undefined,"bot-a",{...run,record:true});
+    allowed=false;
+    const revoked=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
+    expect(JSON.parse(revoked.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
+    await service.finishEvidenceRun(run);
+    const entries=evidence.list(run.threadId).steps;
+    expect(entries.map(step=>step.kind)).toEqual(["run_start","verification","browser_action","run_end"]);
+    expect(evidence.list("other").steps).toEqual([]);
   });
 
   it("accepts the names agent-browser advertised, with their arguments", async () => {
