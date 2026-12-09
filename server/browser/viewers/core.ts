@@ -25,6 +25,7 @@ import type { Tab } from "../tabs.ts";
 import { ACCEPT_OF, chooseOption, cursorAt, editableAt, selectAt, type SelectPopup } from "./popups.ts";
 import { DrawnView, type FrameMetadata } from "./drawn-view.ts";
 import { answerPick, type PagePick } from "./pick.ts";
+import type { EvidenceReference, RecordingRun } from "../../../shared/browser-evidence.ts";
 import { VerificationFeed } from "./verification.ts";
 import { ViewerHold } from "./hold.ts"; import { covered } from "./cover.ts";
 import { fitsScreen, MIN_WINDOW_WIDTH, requestedSize, VIEWPORT_PRESETS, viewportFor, ZOOM_LIMITS, zoomedLayout, type ViewportSetting } from "./viewport.ts";
@@ -57,7 +58,8 @@ export type ViewerOutput =
   | { type: "clipboard"; text: string } | { type: "extensions"; extensions: InstalledExtension[] }
   | { type: "probe"; x: number; y: number; editable: boolean }
   | { type: "picked"; id: string; pick: PagePick | null }
-  | { type: "verification"; caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; png?: string; pointer?: { x: number; y: number; width: number; height: number; phase: "move" | "click" } }
+  | { type: "recordingRun"; run: RecordingRun | null }
+  | { type: "verification"; caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; reference?: EvidenceReference; png?: string; pointer?: { x: number; y: number; width: number; height: number; phase: "move" | "click" } }
   | { type: "pointer"; phase: "move" | "click"; x: number; y: number; sequence: number }
   | { type: "fileChooser"; id: string; multiple: boolean; accept: string }
   | { type: "fileChooserClosed"; id: string }
@@ -537,6 +539,7 @@ export class ViewerHub {
       await viewer.hide(this.#hold.hides(viewer) || covered(viewer));
       void this.#resizeForViewers().catch(() => undefined);
       viewer.push(this.controlFor(viewer));
+      this.#verification.syncRun(viewer);
       viewer.push({ type: "viewport", ...(this.#shown ?? { ...zoomedLayout(this.viewport(), this.zoom), zoom: this.zoom }), setting: this.setting });
       this.pushTabs(viewer);
       viewer.push(this.statusFor());
@@ -731,6 +734,10 @@ export class ViewerHub {
 
   popup(tab: Tab): void {
     this.broadcast({ type: "popup", tabId: tab.id }, { holderOnly: true });
+  }
+
+  recordingRun(run: RecordingRun | null): void {
+    this.#verification.setRun(run, this.viewers);
   }
 
   verification(tab: Tab, result: Extract<ViewerOutput, { type: "verification" }>, png?: Buffer, region?: { width: number; height: number }): void {

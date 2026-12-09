@@ -43,7 +43,7 @@ export function RecordingReview({ session, onClose }: { session: RecordedSession
     {session.verifications.length > 0 && <div className="flex flex-wrap gap-2 text-xs">
       {session.verifications.map((marker, index) => <div key={index} className="flex min-w-0 flex-wrap gap-1"><button type="button" className="ui-button ui-button-sm" title={marker.frameId ?? t("browser.recording.noEvidence")} onClick={() => {
         if (player.current) { player.current.pause(); player.current.currentTime = marker.timeMs / 1000; setPosition(marker.timeMs); }
-      }}>{clock(marker.timeMs)} · {marker.caseId}: {marker.status}</button>{marker.image && <button type="button" className="ui-button ui-button-sm" onClick={() => downloadBlob(marker.image!, verificationFilename(session.name, marker))}>{t("browser.recording.evidence")}</button>}</div>)}
+      }}>{clock(marker.timeMs)} · {marker.caseId}: {marker.status}{marker.reference ? ` · #${marker.reference.recordedStep}` : ""}</button>{marker.image && <button type="button" className="ui-button ui-button-sm" onClick={() => downloadBlob(marker.image!, verificationFilename(session.name, marker))}>{t("browser.recording.evidence")}</button>}</div>)}
     </div>}
     <p className="text-xs opacity-75">{t("browser.recording.evidenceHint")}</p>
     <ol className="flex flex-col gap-1 overflow-auto">

@@ -7192,6 +7192,6 @@
   "browser.recording.clicks": "Tải thời điểm click",
   "browser.recording.start": "Ghi video",
   "browser.recording.stop": "Dừng ghi",
-  "browser.recording.hint": "Chỉ ghi trang thử nghiệm không chứa dữ liệu nhạy cảm. Video được lưu trên thiết bị (tối đa năm phút).",
+  "browser.recording.hint": "Chỉ ghi trang thử nghiệm không chứa dữ liệu nhạy cảm, trên thiết bị (tối đa năm phút). Dừng khi lượt chạy kết thúc hoặc rời trang thử nghiệm.",
   "browser.recording.failed": "Không lưu được video."
 }

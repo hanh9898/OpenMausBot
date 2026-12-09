@@ -4238,7 +4238,7 @@
   "browser.recording.clicks": "Download click times",
   "browser.recording.start": "Record",
   "browser.recording.stop": "Stop recording",
-  "browser.recording.hint": "Record the visible preview locally for up to five minutes. Only record test pages without sensitive information.",
+  "browser.recording.hint": "Record the visible test preview locally for up to five minutes. Stops when the run ends or leaves the test site. Never record sensitive information.",
   "browser.recording.failed": "Recording could not be saved.",
   "browser.panel.confirmRestart": "Restart this profile’s browser? Open tabs will close. Saved logins are kept. Stop any bots using it first.",
   "browser.panel.restartBrowser": "Restart browser…",

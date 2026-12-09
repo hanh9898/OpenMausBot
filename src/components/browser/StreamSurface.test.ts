@@ -286,8 +286,10 @@ describe("what the page asks of the person", () => {
     const supported = vi.spyOn(previewRecording, "canRecordPreview").mockReturnValue(true);
     const start = vi.spyOn(previewRecording, "startPreviewRecording").mockReturnValue({ stop, markPointer });
     try {
-      const { show, events } = await mount({ recordable: true });
+      const { show, events } = await mount({ recordable: true, recordingThreadId: "thread-1" });
       await show(control("agent"));
+      await act(async () => events().onMessage?.({type:"url",url:"https://test.example/fixture"}));
+      await act(async () => events().onMessage?.({type:"recordingRun",run:{threadId:"thread-1",runId:"run-123456"}}));
       expect(start).not.toHaveBeenCalled();
       await act(async () => button("Record").click());
       expect(start).toHaveBeenCalledOnce();
@@ -303,14 +305,40 @@ describe("what the page asks of the person", () => {
   it("arms recording explicitly and starts when the bot takes the visible browser", async () => {
     vi.spyOn(previewRecording,"canRecordPreview").mockReturnValue(true);
     const start=vi.spyOn(previewRecording,"startPreviewRecording").mockReturnValue({stop:vi.fn(),markPointer:vi.fn()});
-    const {show}=await mount({recordable:true});
+    const {show,events}=await mount({recordable:true,recordingThreadId:"thread-1"});
     await show(control("unclaimed"));
+    await act(async()=>events().onMessage?.({type:"url",url:"https://test.example/fixture"}));
     await act(async()=>button("Record next agent activity").click());
     expect(start).not.toHaveBeenCalled();
     expect(button("Cancel armed recording")).toBeDefined();
     await show(control("agent"));
+    expect(start).not.toHaveBeenCalled();
+    await act(async()=>events().onMessage?.({type:"recordingRun",run:{threadId:"other",runId:"run-123456"}}));
+    expect(start).not.toHaveBeenCalled();
+    await act(async()=>events().onMessage?.({type:"recordingRun",run:{threadId:"thread-1",runId:"run-123456"}}));
     expect(start).toHaveBeenCalledOnce();
     expect(button("Stop recording")).toBeDefined();
+    await act(async()=>events().onMessage?.({type:"recordingRun",run:null}));
+    expect(start.mock.results[0]!.value.stop).toHaveBeenCalled();
+    expect(start.mock.calls[0]![0].allowed()).toBe(false);
+  });
+
+  it("disarms a queued recording when the visible test site changes", async () => {
+    vi.spyOn(previewRecording, "canRecordPreview").mockReturnValue(true);
+    const start = vi.spyOn(previewRecording, "startPreviewRecording").mockReturnValue({ stop: vi.fn(), markPointer: vi.fn() });
+    const { show, events } = await mount({ recordable: true, recordingThreadId: "thread-1" });
+    await show(control("unclaimed"));
+    await act(async () => events().onMessage?.({ type: "url", url: "https://test.example/fixture" }));
+    await act(async () => button("Record next agent activity").click());
+    await act(async () => events().onMessage?.({ type: "url", url: "https://different.example/" }));
+    await show(control("agent"));
+    await act(async () => events().onMessage?.({ type: "recordingRun", run: { threadId: "thread-1", runId: "run-123456" } }));
+    expect(start).not.toHaveBeenCalled();
+    await act(async () => button("Record").click());
+    expect(start).toHaveBeenCalledOnce();
+    await act(async () => events().onMessage?.({ type: "url", url: "https://test.example/" }));
+    expect(start.mock.results[0]!.value.stop).toHaveBeenCalled();
+    expect(start.mock.calls[0]![0].allowed()).toBe(false);
   });
 
   it("offers a local replay and evidence after an explicitly started recording stops", async () => {
@@ -321,11 +349,14 @@ describe("what the page asks of the person", () => {
     const start = vi.spyOn(previewRecording,"startPreviewRecording").mockImplementation(({complete}) => ({markPointer:vi.fn(), markVerification, stop:()=>complete(new Blob(["video"],{type:"video/webm"}),[click],[{click,image:new Blob(["image"],{type:"image/png"})}],2000,[{...marker,timeMs:1000}])}));
     vi.spyOn(URL,"createObjectURL").mockReturnValue("blob:fixture");
     vi.spyOn(URL,"revokeObjectURL").mockImplementation(()=>{});
-    const {show,events}=await mount({recordable:true});
+    const {show,events}=await mount({recordable:true,recordingThreadId:"thread-1"});
     await show(control("agent"));
+    await act(async()=>events().onMessage?.({type:"url",url:"https://test.example/fixture"}));
+    await act(async()=>events().onMessage?.({type:"recordingRun",run:{threadId:"thread-1",runId:"run-123456"}}));
     await act(async()=>button("Record").click());
-    await act(async()=>events().onMessage?.({type:"verification",...marker}));
-    expect(markVerification).toHaveBeenCalledWith(marker);
+    const reference={runId:"run-123456",recordedStep:42};
+    await act(async()=>events().onMessage?.({type:"verification",...marker,reference}));
+    expect(markVerification).toHaveBeenCalledWith({...marker,reference});
     await act(async()=>button("Stop recording").click());
     expect(start).toHaveBeenCalledOnce();
     expect(host.querySelector("video")?.getAttribute("src")).toBe("blob:fixture");

@@ -18,6 +18,7 @@ import { BROWSER_CONTROL_REFUSAL, type ProfileControl } from "./control.ts";
 import { BrowserControlInterrupted } from "./session-control.ts";
 import { errorResult, pageLabel, snapshotText, textResult, withParts, type ToolResult } from "./shape.ts";
 import type { CaseRecord } from "./verification-evidence.ts";
+import type { EvidenceReference } from "../../shared/browser-evidence.ts";
 import { sampleExpression, validateAssertions, verifyBatch, type VerificationSample } from "./verify.ts";
 import { performance } from "node:perf_hooks";
 import type { Tab, TabRegistry } from "./tabs.ts";
@@ -64,7 +65,7 @@ export interface ToolContext {
   saveScreenshot(data: Buffer, pageUrl: string): string;
   verificationRecording?: boolean;
   recordVerification?(report: CaseRecord, png?: Buffer): Promise<{ step: number; runId: string; imageUrl: string | null; imageSkipped?: string | null } | null>;
-  verification?(tab: Tab, result: { caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null }, png?: Buffer, region?: { width: number; height: number }): void;
+  verification?(tab: Tab, result: { caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; reference?: EvidenceReference }, png?: Buffer, region?: { width: number; height: number }): void;
   downloads(): Download[];
   /** Whether the person holds a tab of this browser in the app: the bot's tabs then stay behind theirs. */
   personHolds?(): boolean;
@@ -368,7 +369,7 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
         const evidence = result.evidence && context.recordVerification
           ? recorded?.imageUrl ? { ...result.evidence, path: recorded.imageUrl } : null
           : result.evidence;
-        if (result.evidenceStatus !== "sensitive page") context.verification?.(tab, { caseId: call.input.caseId, status, frameId: evidence?.frameId ?? null }, evidence ? evidencePng : undefined, evidence ? evidenceRegion : undefined);
+        if (result.evidenceStatus !== "sensitive page") context.verification?.(tab, { caseId: call.input.caseId, status, frameId: evidence?.frameId ?? null, ...(recorded ? { reference: { runId: recorded.runId, recordedStep: recorded.step } } : {}) }, evidence ? evidencePng : undefined, evidence ? evidenceRegion : undefined);
         return textResult(JSON.stringify({ caseId: call.input.caseId, tab: tab.id, ...result, evidence, ...(recorded ? { recordedStep: recorded.step, runId: recorded.runId } : {}), ...(result.evidence && !evidence ? { evidenceStatus: recorded?.imageSkipped ?? "storage unavailable" } : {}) }));
       });
     }

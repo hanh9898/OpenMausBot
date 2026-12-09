@@ -12,6 +12,7 @@ import { REDDIT_REFUSAL } from "./egress/reddit.ts";
 import { BROWSER_STARTING, BrowserService, type BrowserServiceOptions } from "./service.ts";
 import type { Backend } from "./backends.ts";
 import { FakeBackend, FakeChrome, type FakeDocument, type FakePage } from "./testing/fake-chrome.ts";
+import type { ViewerOutput } from "./viewers/core.ts";
 import { TOOL_LIST } from "./tools.ts";
 
 const folders: string[] = [];
@@ -117,20 +118,30 @@ describe("the bots' browser tools", () => {
     const {service,target,call}=setup({evidence,recordingAllowed:()=>allowed});
     const run={botId:"bot-a",botName:"Tester",threadId:"thread-test",generation:"run-123456",turnId:()=>"turn",record:false};
     await call("agent_browser_open",{url:"https://example.com/form"});
+    const outputs: ViewerOutput[] = [];
+    const viewer = await service.attachViewer(target, { owner: "local-owner", canOperate: true, maxWidth: 1000, maxHeight: 800, pace: "hi", authPrompts: true }, output => {
+      outputs.push(output);
+      if (output.type === "frame") output.ack();
+    });
     const params={name:"agent_browser_verify",arguments:{caseId:"QA-01",assertions:[{selector:"#go",check:"count",count:1}],timeoutMs:500}};
     const off=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",run) as {content:Array<{text:string}>};
     expect(JSON.parse(off.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
     expect(evidence.list(run.threadId).steps).toEqual([]);
+    expect(outputs.filter(output => output.type === "recordingRun")).toEqual([{type:"recordingRun",run:null}]);
     const missing=await service.agentRpc(target,"tools/call",params,undefined,"bot-a") as {content:Array<{text:string}>};
     expect(JSON.parse(missing.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
     const on=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
     const result=JSON.parse(on.content[0]!.text);
     expect(result).toMatchObject({status:"PASS",runId:run.generation,recordedStep:expect.any(Number),evidence:{path:expect.stringContaining("/api/threads/thread-test/evidence/")}});
+    expect(outputs.find(output=>output.type==="recordingRun" && output.run!==null)).toEqual({type:"recordingRun",run:{threadId:run.threadId,runId:run.generation}});
+    expect(outputs.find(output=>output.type==="verification" && output.reference)).toMatchObject({reference:{runId:run.generation,recordedStep:result.recordedStep}});
     await service.agentRpc(target,"tools/call",{name:"agent_browser_click",arguments:{selector:"#go"}},undefined,"bot-a",{...run,record:true});
     allowed=false;
     const revoked=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
     expect(JSON.parse(revoked.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
     await service.finishEvidenceRun(run);
+    expect(outputs.filter(output=>output.type==="recordingRun").at(-1)).toEqual({type:"recordingRun",run:null});
+    await viewer.close();
     const entries=evidence.list(run.threadId).steps;
     expect(entries.map(step=>step.kind)).toEqual(["run_start","verification","browser_action","run_end"]);
     expect(evidence.list("other").steps).toEqual([]);

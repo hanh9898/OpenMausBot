@@ -30,3 +30,7 @@ export type CaseRecord = {
   frameId?: string;
   capturedAtMs?: number;
 };
+
+/** A checkpoint in the durable journal, not an encoded video frame. */
+export type EvidenceReference = { runId: string; recordedStep: number };
+export type RecordingRun = { threadId: string; runId: string };

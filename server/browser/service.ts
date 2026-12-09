@@ -586,7 +586,7 @@ export class BrowserService {
     control.call = parsed.call.name;
     try {
       if (steps && this.#evidenceRuns) {
-        if (this.#canRecord(steps)) await this.#evidenceRuns.begin(steps);
+        if (this.#canRecord(steps)) await this.#evidenceRuns.begin(steps, (active) => profile.hub.recordingRun(active));
         else await this.#evidenceRuns.finish(steps);
       }
       const result = await executeTool(this.#context(profile, run, deadline, botId, steps, beforeDispatch), parsed.call);

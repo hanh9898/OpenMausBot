@@ -1,3 +1,4 @@
+import type { RecordingRun } from "../../../shared/browser-evidence.ts";
 import type { PointerReporter } from "../cdp/actions.ts";
 import type { Tab } from "../tabs.ts";
 import type { Viewer, ViewerOutput } from "./core.ts";
@@ -12,8 +13,19 @@ type Pointer = NonNullable<Marker["pointer"]> & { at: number; loader: string | n
 
 export class VerificationFeed {
   #sequence = 0;
+  #run: RecordingRun | null = null;
+
+  setRun(run: RecordingRun | null, viewers: Iterable<Viewer>): void {
+    if (this.#run?.runId !== run?.runId || this.#run?.threadId !== run?.threadId) this.#recording = new WeakSet<Viewer>();
+    this.#run = run;
+    for (const viewer of viewers) this.syncRun(viewer);
+  }
+
+  syncRun(viewer: Viewer): void {
+    if (viewer.options.canOperate && viewer.options.frames && viewer.options.pointer) viewer.push({ type: "recordingRun", run: this.#run });
+  }
   readonly #recent = new WeakMap<Tab, Pointer>();
-  readonly #recording = new WeakSet<Viewer>();
+  #recording = new WeakSet<Viewer>();
 
   setRecording(viewer: Viewer, enabled: boolean): void {
     if (enabled) this.#recording.add(viewer);

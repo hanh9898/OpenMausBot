@@ -38,6 +38,8 @@ import { copyText } from "@/lib/copy-text";
 import { t } from "@/lib/i18n";
 import { serverErrorText } from "@/lib/server-error";
 import { AgentCursor } from "./AgentCursor";
+import type { RecordingRun } from "../../../shared/browser-evidence";
+import { recordingControlAllowed, recordingOrigin, recordingReference, recordingRunFor } from "./recording-run";
 import { canRecordPreview, recordingFilename, startPreviewRecording, type PreviewRecording, type RecordedPointer, type RecordedSession } from "./preview-recording";
 import { verificationPointer } from "./verification-frame";
 import { RecordingReview } from "./RecordingReview";
@@ -196,6 +198,7 @@ export function StreamSurface(props: {
   readonly input: (input: PreviewStreamInput) => void;
   readonly label?: string;
   readonly recordable?: boolean;
+  readonly recordingThreadId?: string;
   readonly onClient?: (client: PreviewStreamClient | null) => void;
   readonly onControl?: (control: PreviewStreamControl | null) => void;
   readonly onMessage?: (message: Readonly<Record<string, unknown>>) => void;
@@ -234,11 +237,16 @@ export function StreamSurface(props: {
   const [recordedSession, setRecordedSession] = useState<RecordedSession | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
   const recordingAllowedRef = useRef(false);
+  const recordingRunRef = useRef<RecordingRun | null>(null);
+  const [activeRecordingRun, setActiveRecordingRun] = useState<RecordingRun | null>(null);
+  const [pageOrigin, setPageOrigin] = useState<string | null>(null);
+  const recordingScopeRef = useRef<string | null>(null);
   const [agentCursor, setAgentCursor] = useState<(ReturnType<typeof mapToSurface> & { phase: PreviewStreamPointer["phase"]; sequence: number }) | null>(null);
   const [select, setSelect] = useState<SelectState | null>(null);
   const [cursor, setCursor] = useState("default");
   const [authPrompt, setAuthPrompt] = useState<{ tabId: string; id: string; origin: string; realm: string } | null>(null);
-  recordingAllowedRef.current = props.recordable === true && connected && painted && operable(control) && control?.controller !== "you" && !control?.dialog && !authPrompt;
+  const recordingReady = props.recordable === true && Boolean(props.recordingThreadId && pageOrigin) && connected && painted && recordingControlAllowed(control) && !authPrompt;
+  recordingAllowedRef.current = recordingReady && activeRecordingRun?.threadId === props.recordingThreadId && Boolean(activeRecordingRun);
   const [notices, setNotices] = useState<Notice[]>([]);
   const [hostSetup, setHostSetup] = useState<PreviewStreamHostSetup | null>(null);
   const noticeId = useRef(0);
@@ -266,12 +274,14 @@ export function StreamSurface(props: {
     const id = ++noticeId.current;
     setNotices((current) => [...current.slice(-(NOTICE_LIMIT - 1)), { ...notice, id }]);
   }, []);
-  const stopRecording = useCallback(() => { if (recordingRef.current) { clientRef.current?.send({ type: "recordingEvidence", enabled: false }); recordingRef.current.stop(); } }, []);
+  const stopRecording = useCallback(() => { recordingScopeRef.current = null; if (recordingRef.current) { clientRef.current?.send({ type: "recordingEvidence", enabled: false }); recordingRef.current.stop(); } }, []);
   const toggleRecording = useCallback(() => {
     if (recordingRef.current) { stopRecording(); return; }
     const source = canvasRef.current;
     if (!source || !recordingAllowedRef.current || document.visibilityState === "hidden") return;
     setRecordingArmed(false);
+    recordingScopeRef.current = pageOrigin;
+    const runId = recordingRunRef.current?.runId;
     setRecordingError(false);
     setRecordedSession(null);
     setReviewOpen(false);
@@ -280,7 +290,7 @@ export function StreamSurface(props: {
       recordingRef.current = startPreviewRecording({ source,
         viewport: () => viewportRef.current,
         pointer: () => recordedPointerRef.current,
-        allowed: () => recordingAllowedRef.current && document.visibilityState !== "hidden",
+        allowed: () => recordingAllowedRef.current && recordingRunRef.current?.runId === runId && recordingScopeRef.current === pageOrigin && document.visibilityState !== "hidden",
         complete: (file, clicks, evidence, durationMs, verifications) => {
           clientRef.current?.send({ type: "recordingEvidence", enabled: false });
           recordingRef.current = null;
@@ -292,16 +302,17 @@ export function StreamSurface(props: {
       clientRef.current?.send({ type: "recordingEvidence", enabled: true });
       setRecording(true);
     } catch { setRecordingError(true); }
-  }, [stopRecording]);
+  }, [stopRecording, pageOrigin]);
   useEffect(() => {
     const visibilityChanged = () => { if (document.visibilityState === "hidden") { setRecordingArmed(false); stopRecording(); } };
     document.addEventListener("visibilitychange", visibilityChanged);
     return () => { document.removeEventListener("visibilitychange", visibilityChanged); stopRecording(); };
   }, [stopRecording]);
   useEffect(() => {
-    if (!recordingAllowedRef.current) { setRecordingArmed(false); stopRecording(); return; }
-    if (recordingArmed && control?.controller === "agent" && !recordingRef.current) toggleRecording();
-  }, [props.recordable, connected, painted, control, authPrompt, recordingArmed, stopRecording, toggleRecording]);
+    if (!recordingReady) { setRecordingArmed(false); stopRecording(); return; }
+    if (!recordingAllowedRef.current && recordingRef.current) stopRecording();
+    if (recordingArmed && recordingAllowedRef.current && !recordingRef.current) toggleRecording();
+  }, [recordingReady, activeRecordingRun, recordingArmed, stopRecording, toggleRecording]);
   const dismiss = (id: number) => setNotices((current) => current.filter((notice) => notice.id !== id));
 
   const send = useCallback((message: PreviewStreamInput) => {
@@ -462,7 +473,7 @@ export function StreamSurface(props: {
     const setControlState = (next: PreviewStreamControl | null) => {
       const previous = controlRef.current;
       controlRef.current = next;
-      if (!operable(next) || next?.controller === "you" || next?.dialog) { recordingAllowedRef.current = false; stopRecording(); }
+      if (!recordingControlAllowed(next)) { recordingAllowedRef.current = false; setRecordingArmed(false); stopRecording(); }
       setControl(next);
       propsRef.current.onControl?.(next);
       if (next?.dialog?.message !== previous?.dialog?.message || next?.dialog?.defaultValue !== previous?.dialog?.defaultValue) setPromptText(next?.dialog?.defaultValue ?? "");
@@ -518,13 +529,27 @@ export function StreamSurface(props: {
         onViewport: (viewport) => { recordedPointerRef.current = null; viewportRef.current = viewport; sendEarlyPress(); },
         onControl: setControlState,
         onMessage: (message) => {
+          if (message.type === "recordingRun") {
+            const next = recordingRunFor(message.run, propsRef.current.recordingThreadId);
+            if (recordingRunRef.current && recordingRunRef.current.runId !== next?.runId) {
+              recordingAllowedRef.current = false; setRecordingArmed(false); stopRecording();
+            }
+            recordingRunRef.current = next; setActiveRecordingRun(next);
+          }
+          if (message.type === "nav" || message.type === "url" || message.type === "tabs") {
+            const activeUrl = message.type === "tabs" && Array.isArray(message.tabs) ? message.tabs.find(tab => tab && typeof tab === "object" && tab.active === true)?.url : message.url;
+            const origin = recordingOrigin(activeUrl);
+            if (recordingScopeRef.current !== null && origin !== recordingScopeRef.current) { recordingAllowedRef.current = false; setRecordingArmed(false); stopRecording(); }
+            setPageOrigin(origin);
+          }
           if (message.type === "verification" && typeof message.caseId === "string" && ["PASS", "FAIL", "ERROR"].includes(String(message.status)) && (message.frameId === null || typeof message.frameId === "string") && recordingAllowedRef.current) {
-            const marker = { caseId: message.caseId, status: message.status as "PASS" | "FAIL" | "ERROR", frameId: message.frameId };
+            const reference = recordingReference(message.reference, recordingRunRef.current);
+            const marker = { caseId: message.caseId, status: message.status as "PASS" | "FAIL" | "ERROR", frameId: message.frameId, ...(reference ? { reference } : {}) };
             if (typeof message.png === "string") recordingRef.current?.markVerification?.(marker, message.png, verificationPointer(message.pointer));
             else recordingRef.current?.markVerification?.(marker);
           }
           if (message.type === "tabs" || message.type === "url") recordedPointerRef.current = null;
-          if (message.type === "authPrompt") { recordingAllowedRef.current = false; stopRecording(); }
+          if (message.type === "authPrompt") { recordingAllowedRef.current = false; setRecordingArmed(false); stopRecording(); }
           if (message.type === "selectPopup" && typeof message.id === "string" && Array.isArray(message.options)) {
             const rect = message.rect as SelectState["rect"] | undefined;
             if (rect) setSelect({ id: message.id, options: message.options as SelectPopupOption[], selectedIndex: Number(message.selectedIndex), rect });
@@ -543,6 +568,7 @@ export function StreamSurface(props: {
           setConnected(next);
           propsRef.current.onConnectedChange?.(next);
           if (next) return;
+          recordingRunRef.current = null; setActiveRecordingRun(null); setPageOrigin(null);
           setFileChooser(null);
           setSelect(null);
           setAuthPrompt(null);
@@ -810,7 +836,7 @@ export function StreamSurface(props: {
           aria-pressed={recording} title={t("browser.recording.hint")}>
           {t(recording ? "browser.recording.stop" : "browser.recording.start")}
         </button> : null}
-        {!recording && recordingAllowedRef.current && canRecordPreview() && !recordedSession && control?.controller === "unclaimed" ? <button type="button" className="absolute right-2 top-10 z-40 ui-button ui-button-sm bg-card shadow-sm" aria-pressed={recordingArmed} onClick={() => setRecordingArmed(armed => !armed)}>{t(recordingArmed ? "browser.recording.disarm" : "browser.recording.arm")}</button> : null}
+        {!recording && recordingReady && !activeRecordingRun && canRecordPreview() && !recordedSession && control?.controller === "unclaimed" ? <button type="button" className="absolute right-2 top-10 z-40 ui-button ui-button-sm bg-card shadow-sm" aria-pressed={recordingArmed} onClick={() => { recordingScopeRef.current = pageOrigin; setRecordingArmed(armed => !armed); }}>{t(recordingArmed ? "browser.recording.disarm" : "browser.recording.arm")}</button> : null}
         {!recording && recordedSession ? <button type="button"
           className="absolute right-2 top-10 z-40 ui-button ui-button-sm bg-card shadow-sm"
           onClick={() => setReviewOpen(true)}>{t("browser.recording.review")}</button> : null}

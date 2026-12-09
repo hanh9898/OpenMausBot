@@ -437,10 +437,11 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     <div ref={pageArea} data-browser-page {...(paneMode ? { "data-native-view-host": "" } : {})} style={pageSize.size ?? undefined} className={`relative flex min-h-0 min-w-0 flex-col overflow-hidden ${pageSize.size ? "" : "size-full"}`}>
       {shown ? (
         <StreamSurface
-          key={`${attempt}:${stream ? "stream" : "live"}:${bot.browserProfile ?? ""}${desktopView ? ":desktop" : ""}`}
+          key={`${attempt}:${stream ? "stream" : "live"}:${bot.threadId ?? ""}:${bot.browserProfile ?? ""}${desktopView ? ":desktop" : ""}`}
           ref={surface}
           connect={connect}
-          recordable={stream && !desktopView && !paneMode}
+          recordable={stream && !desktopView && !paneMode && bot.recordBrowserSteps === true}
+          recordingThreadId={bot.threadId}
           input={interact}
           label={t("browser.panel.pageLabel", { name: bot.name })}
           onClient={onClient}

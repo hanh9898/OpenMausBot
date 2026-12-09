@@ -1,3 +1,4 @@
+import type { EvidenceReference } from "../../../shared/browser-evidence";
 import { canvasPng, decodeVerificationFrame, type VerificationPointer } from "./verification-frame";
 import type { PreviewStreamPointer, PreviewStreamViewport } from "@/lib/browser-stream-client";
 
@@ -41,7 +42,7 @@ export function canRecordPreview(): boolean {
   return typeof MediaRecorder !== "undefined" && typeof HTMLCanvasElement !== "undefined" && typeof HTMLCanvasElement.prototype.captureStream === "function";
 }
 
-export type VerificationMarker = { caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; timeMs: number; frameSource?: "verified-compositor" | "receipt-only"; image?: Blob; pointerIncluded?: boolean };
+export type VerificationMarker = { caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; reference?: EvidenceReference; timeMs: number; frameSource?: "verified-compositor" | "receipt-only"; image?: Blob; pointerIncluded?: boolean };
 export type PreviewRecording = { stop: () => void; markPointer: () => void; markVerification?: (marker: Omit<VerificationMarker, "timeMs" | "image" | "frameSource">, png?: string, pointer?: VerificationPointer) => void };
 export type RecordingClick = { sequence: number; timeMs: number; x: number; y: number };
 export type RecordingEvidence = { click: RecordingClick; image: Blob };
