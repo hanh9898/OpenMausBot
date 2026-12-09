@@ -8,6 +8,7 @@ import { sameFields, useStoreSelector } from "@/state/store-select";
 import { BrowserProfilesManager } from "./BrowserProfilesManager";
 import { ChromeRow, type BrowserNav, type BrowserTab } from "./browser/ChromeRow";
 import { ExtensionsMenu, extensionsOf, type BrowserExtension } from "./browser/ExtensionsMenu";
+import { BrowserEvidenceReview } from "./browser/BrowserEvidenceReview";
 import { MoreMenu } from "./browser/MoreMenu";
 import { PasskeyNotice } from "./browser/PasskeyNotice";
 import { useBrowserPageSize } from "./browser/page-size";
@@ -86,6 +87,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
   const [gone, setGone] = useState(false);
   const [asleep, setAsleep] = useState<"" | "asleep" | "waking">("");
   const [kept, setKept] = useState(false);
+  const [showEvidence, setShowEvidence] = useState(false);
   const [showProfiles, setShowProfiles] = useState(false);
   const [showTyping, setShowTyping] = useState(false);
   const [showImport, setShowImport] = useState(false);
@@ -374,7 +376,7 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
     setError("");
   }, [shown]);
   const typingReady = connected && you;
-  const obscured = useNativeViewObscured(showProfiles || showTyping || showImport, paneMode);
+  const obscured = useNativeViewObscured(showProfiles || showTyping || showImport || showEvidence, paneMode);
   const profile = config?.browserProfiles?.find((candidate) => candidate.id === bot.browserProfile);
   const annotatable = shown && connected && !pageNotFromFrames.current && !asleep && !gone && !starting && !heldElsewhere;
   const importable = cookieImportAvailable(config) && bot.browserProfile !== "guest"
@@ -524,12 +526,14 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
         onSecret={() => { setMasked(true); setShowTyping(true); }}
         {...(importable ? { onImport: () => setShowImport(true) } : {})}
         {...(annotatable ? { onAnnotate: annotation.open } : {})}
+        {...(bot.threadId ? { onEvidence: () => setShowEvidence(true) } : {})}
         onReconnect={reconnect}
         onRestart={restart}
       /></>}
     />
     </div>
     {maximized && <BrowserViewerPill bot={bot} you={paneMode ? paneHold.held : you} pending={takeStatus === "pending" || takeStatus === "slow"} onTake={takeControl} onStop={handBack} onDone={() => paneHold.set(false)} onCollapse={() => setMaximized(false)} />}
+    {showEvidence && bot.threadId && <BrowserEvidenceReview key={bot.threadId} threadId={bot.threadId} onClose={() => setShowEvidence(false)} />}
     <dialog ref={profilesDialog} onClose={() => setShowProfiles(false)} onClick={(e) => { if (e.target === e.currentTarget) setShowProfiles(false); }} className="m-auto w-[min(420px,calc(100%-32px))] max-h-[80vh] overflow-auto rounded-2xl border border-hairline/50 bg-card p-5 text-ink shadow-2xl backdrop:bg-black/40">
       <div className="mb-4 flex items-center justify-between"><h2 className="text-[15px] font-medium">{t("browser.panel.profiles")}</h2><button className={button} aria-label={t("browser.panel.closeProfiles")} onClick={() => setShowProfiles(false)}><X size={16} /></button></div>
       {(heldElsewhere || (you && takeStatus !== "")) && <p className="mb-3 text-[12px] text-ink-secondary">{t(heldElsewhere ? "browser.profiles.heldElsewhere" : "browser.profiles.busy")}</p>}

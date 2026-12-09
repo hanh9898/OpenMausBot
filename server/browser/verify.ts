@@ -13,7 +13,8 @@ import type { ToolInput } from "./tools.ts";
 
 type Input = ToolInput<"agent_browser_verify">;
 type Assertion = Input["assertions"][number];
-export type AssertionResult = { index: number; status: "PASS" | "FAIL" | "ERROR"; actual: string | number | boolean };
+import type { AssertionResult } from "../../shared/browser-evidence.ts";
+export type { AssertionResult } from "../../shared/browser-evidence.ts";
 export type VerificationSample = { sensitive: boolean; results: AssertionResult[] };
 export type VerificationEvidence = { data: Buffer; path: string; frameId: string; capturedAtMs: number };
 type Capture = { data: Buffer; capturedAtMs: number };

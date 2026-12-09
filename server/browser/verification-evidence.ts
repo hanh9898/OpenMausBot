@@ -2,16 +2,8 @@ import { createHash } from "node:crypto";
 import { writeFileSync, unlinkSync } from "node:fs";
 import type { BrowserEvidence, StepRecord } from "../browser-evidence.ts";
 import type { StepContext } from "../browser-steps.ts";
-import type { AssertionResult } from "./verify.ts";
-
-export type CaseRecord = {
-  caseId: string;
-  status: "PASS" | "FAIL" | "ERROR";
-  results: AssertionResult[];
-  evidenceStatus: string;
-  frameId?: string;
-  capturedAtMs?: number;
-};
+import type { CaseRecord } from "../../shared/browser-evidence.ts";
+export type { CaseRecord } from "../../shared/browser-evidence.ts";
 
 export async function recordVerification(store: BrowserEvidence, run: StepContext, report: CaseRecord, png?: Buffer): Promise<StepRecord | null> {
   if (!run.record || !store.accepts(run.threadId)) return null;

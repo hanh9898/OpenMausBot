@@ -136,6 +136,15 @@ describe("the bots' browser tools", () => {
     expect(evidence.list("other").steps).toEqual([]);
   });
 
+  it("does not fall back to a profile screenshot when the evidence store is unavailable", async () => {
+    const { service, target, call } = setup();
+    await call("agent_browser_open", { url: "https://example.com/form" });
+    const run = { botId: "bot-a", botName: "Tester", threadId: "thread-test", generation: "run-123456", turnId: () => "turn", record: true };
+    const params = { name: "agent_browser_verify", arguments: { caseId: "QA-01", assertions: [{ selector: "#go", check: "count", count: 1 }], timeoutMs: 500 } };
+    const reply = await service.agentRpc(target, "tools/call", params, undefined, "bot-a", run) as { content: Array<{ text: string }> };
+    expect(JSON.parse(reply.content[0]!.text)).toMatchObject({ status: "PASS", evidence: null });
+  });
+
   it("accepts the names agent-browser advertised, with their arguments", async () => {
     const { call, text } = setup();
     await call("agent_browser_open", { url: "https://example.com/form" });

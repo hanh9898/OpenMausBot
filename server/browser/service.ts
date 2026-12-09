@@ -656,7 +656,7 @@ export class BrowserService {
       health: (tab) => this.#health(profile, tab, botId),
       secretOnPage: (tab) => this.#holds.refuses(profile.session, async () => tab.page.url(), tab.page.targetId),
       saveScreenshot: (data, pageUrl) => this.#saveScreenshot(profile, data, pageUrl),
-      verificationRecording: steps ? this.#canRecord(steps) : this.#options.evidence ? false : undefined,
+      verificationRecording: steps ? Boolean(this.#options.evidence && this.#canRecord(steps)) : this.#options.evidence ? false : undefined,
       recordVerification: steps && this.#canRecord(steps) && this.#options.evidence ? async (report, png) => {
         assertActive?.();
         if (!this.#canRecord(steps) || !this.#evidenceRuns?.active(steps)) return null;
