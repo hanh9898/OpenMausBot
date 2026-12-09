@@ -1,11 +1,12 @@
 // A member reads only conversations shown to them: bot visibility answers an unseen one with "not found" before this runs.
 import { createReadStream } from "node:fs";
 
+import { TEST_RUN_ID, readTestRun, testRunFile } from "../browser/test-run-evidence.ts";
 import type { BrowserEvidence } from "../browser-evidence.ts";
 import { PASS, type RouteHandler } from "./table.ts";
 
 export interface BrowserEvidenceRouteDeps {
-  evidence: Pick<BrowserEvidence, "list" | "imageFile" | "exportTar">;
+  evidence: Pick<BrowserEvidence, "list" | "imageFile" | "exportTar" | "root">;
   threadExists(threadId: string): boolean;
 }
 
@@ -46,12 +47,15 @@ export function createBrowserEvidenceRoutes(deps: BrowserEvidenceRouteDeps): Rou
       catch { res.destroy(); }
       return;
     }
+    const test = /^\/api\/threads\/([\w-]+)\/evidence\/(testrun-[0-9a-f-]+)\/(manifest\.json|recording\.webm|steps\.jsonl|images\/references\.json)$/u.exec(path);
     m = /^\/api\/threads\/([\w-]+)\/evidence\/([A-Za-z0-9-]{8,64})\/(step-\d{6,12}\.(?:jpg|png))$/u.exec(path);
-    if (!m) return PASS;
-    const file = deps.threadExists(m[1]!) ? deps.evidence.imageFile(m[1]!, m[2]!, m[3]!) : null;
-    if (!file) return json(res, 404, { error: "no such screenshot" });
+    if (!m && !test) return PASS;
+    const file = test
+      ? deps.threadExists(test[1]!) && TEST_RUN_ID.test(test[2]!) ? testRunFile(deps.evidence.root, test[1]!, test[2]!, test[3]!) : null
+      : deps.threadExists(m![1]!) ? deps.evidence.imageFile(m![1]!, m![2]!, m![3]!) : null;
+    if (!file || (test?.[3] === "recording.webm" && !readTestRun(deps.evidence.root,test[1]!,test[2]!)?.video)) return json(res, 404, { error: "no such evidence file" });
     res.writeHead(200, {
-      "content-type": m[3]!.endsWith(".png") ? "image/png" : "image/jpeg",
+      "content-type": test ? test[3] === "recording.webm" ? "video/webm" : test[3] === "steps.jsonl" ? "application/x-ndjson" : "application/json" : m![3]!.endsWith(".png") ? "image/png" : "image/jpeg",
       "x-content-type-options": "nosniff",
       "cache-control": "private, no-store",
     });

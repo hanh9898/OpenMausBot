@@ -55,7 +55,7 @@ export function BrowserEvidenceReview({ threadId, onClose }: { threadId: string;
   return <dialog ref={dialog} onClose={onClose} aria-label={t("browser.evidence.review")} className="m-auto flex max-h-[85vh] w-[min(760px,calc(100%-32px))] flex-col gap-3 overflow-auto rounded-2xl border border-hairline/50 bg-card p-4 text-ink shadow-2xl backdrop:bg-black/40">
     <div className="flex items-center justify-between gap-2">
       <h2 className="text-[15px] font-medium">{t("browser.evidence.review")}</h2>
-      <button type="button" aria-label={t("browser.recording.close")} className="rounded-md p-2 text-ink-secondary hover:bg-inset" onClick={onClose}><X size={16}/></button>
+      <button type="button" aria-label={t("common.close")} className="rounded-md p-2 text-ink-secondary hover:bg-inset" onClick={onClose}><X size={16}/></button>
     </div>
     {failed ? <p role="alert" className="text-sm text-ink-secondary">{t("browser.evidence.loadFailed")}</p> : !page ? <p role="status">{t("browser.evidence.loading")}</p> : !runs.length ? <p className="text-sm text-ink-secondary">{t("browser.evidence.empty")}</p> : runs.map(run => <section key={run.generation} className="min-w-0 rounded-lg border border-hairline p-3">
       <h3 className="break-all text-xs text-ink-secondary">{t("browser.evidence.run")} · {run.generation}</h3>
@@ -66,7 +66,7 @@ export function BrowserEvidenceReview({ threadId, onClose }: { threadId: string;
           return <li key={step.step} className="min-w-0 border-t border-hairline/40 pt-2">
             <div className="flex flex-wrap items-center gap-2 text-sm"><span className="text-xs tabular-nums text-ink-tertiary">#{step.step}</span><span className="break-all">{stepTitle(step)}</span><time className="text-xs text-ink-tertiary" dateTime={new Date(step.at).toISOString()}>{new Date(step.at).toLocaleTimeString()}</time>{status && <strong>{status}</strong>}
               {path && <button type="button" className="ui-button ui-button-sm" aria-expanded={selected === step.step} onClick={() => setSelected(selected === step.step ? null : step.step)}>{t("browser.evidence.image")}</button>}
-              {!path && step.kind === "verification" && <span className="text-xs text-ink-secondary">{t("browser.recording.noEvidence")}</span>}
+              {!path && step.kind === "verification" && <span className="text-xs text-ink-secondary">{t("browser.evidence.imageUnavailable")}</span>}
             </div>
             {path && selected === step.step && <EvidenceImage key={path} path={path}/>}
             {step.kind === "verification" && step.results?.length ? <ul className="mt-1 flex flex-wrap gap-2 text-xs text-ink-secondary">

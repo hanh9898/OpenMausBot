@@ -18,7 +18,6 @@ import { BROWSER_CONTROL_REFUSAL, type ProfileControl } from "./control.ts";
 import { BrowserControlInterrupted } from "./session-control.ts";
 import { errorResult, pageLabel, snapshotText, textResult, withParts, type ToolResult } from "./shape.ts";
 import type { CaseRecord } from "./verification-evidence.ts";
-import type { EvidenceReference } from "../../shared/browser-evidence.ts";
 import { sampleExpression, validateAssertions, verifyBatch, type VerificationSample } from "./verify.ts";
 import { performance } from "node:perf_hooks";
 import type { Tab, TabRegistry } from "./tabs.ts";
@@ -65,7 +64,6 @@ export interface ToolContext {
   saveScreenshot(data: Buffer, pageUrl: string): string;
   verificationRecording?: boolean;
   recordVerification?(report: CaseRecord, png?: Buffer): Promise<{ step: number; runId: string; imageUrl: string | null; imageSkipped?: string | null } | null>;
-  verification?(tab: Tab, result: { caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; reference?: EvidenceReference }, png?: Buffer, region?: { width: number; height: number }): void;
   downloads(): Download[];
   /** Whether the person holds a tab of this browser in the app: the bot's tabs then stay behind theirs. */
   personHolds?(): boolean;
@@ -346,7 +344,6 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
           return valueInWorld<VerificationSample>(tab.page.frames, tab.page.frames.mainFrameId, sampleExpression(call.input.assertions));
         };
         let evidencePng: Buffer | undefined;
-        let evidenceRegion: { width: number; height: number } | undefined;
         const result = await verifyBatch({
           sample, timeoutMs: Math.min(call.input.timeoutMs ?? 5000, remaining(context)),
           ...(call.input.evidence !== false && context.verificationRecording !== false ? {
@@ -354,7 +351,6 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
               await safe();
               const shot = await context.paused(tab, () => tab.page.screenshot());
               await safe();
-              evidenceRegion = shot.region;
               return { data: shot.data, capturedAtMs: Math.round(performance.now()) };
             },
             save: (data: Buffer) => {
@@ -369,7 +365,6 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
         const evidence = result.evidence && context.recordVerification
           ? recorded?.imageUrl ? { ...result.evidence, path: recorded.imageUrl } : null
           : result.evidence;
-        if (result.evidenceStatus !== "sensitive page") context.verification?.(tab, { caseId: call.input.caseId, status, frameId: evidence?.frameId ?? null, ...(recorded ? { reference: { runId: recorded.runId, recordedStep: recorded.step } } : {}) }, evidence ? evidencePng : undefined, evidence ? evidenceRegion : undefined);
         return textResult(JSON.stringify({ caseId: call.input.caseId, tab: tab.id, ...result, evidence, ...(recorded ? { recordedStep: recorded.step, runId: recorded.runId } : {}), ...(result.evidence && !evidence ? { evidenceStatus: recorded?.imageSkipped ?? "storage unavailable" } : {}) }));
       });
     }
@@ -532,6 +527,8 @@ export async function executeTool(context: ToolContext, call: ToolCall): Promise
       }
       return context.control.agent(null, async () => { await context.closeBrowser(); return textResult("Closed the browser. Saved sign-ins are kept; agent_browser_open starts it again."); });
     }
+    case "agent_browser_recording":
+      return errorResult("Recording is handled by the browser service.");
     case "restart_browser":
       return errorResult("restart_browser is handled before a call reaches its tab.");
   }

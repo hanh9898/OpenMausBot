@@ -208,7 +208,7 @@ export function createBrowserHost(deps: BrowserHostDeps) {
   const paneLink = desktopPaneLink(DESKTOP_MANAGED);
   const chromeEngine = new ChromeEngine({
     dataDir: DATA_DIR,
-    ...nativeEvidenceOptions(browserSteps.evidence, (run) => store.bot(run.botId)?.recordBrowserSteps === true, turnResources),
+    ...nativeEvidenceOptions(browserSteps.evidence, (run) => { const bot = store.bot(run.botId); return bot?.recordBrowserSteps === true && bot.browser !== false && bot.computer !== "off" && builtInBrowserEnabled(cfg); }, turnResources),
     host,
     ...(paneLink ? { pane: { backend: new PaneBackend(paneLink, DATA_DIR, (key) => browserEgress.open(key), { identity: () => cfg.browserEngine?.paneIdentity ?? "native" }), wanted: () => browserPaneWanted(cfg) } } : {}),
     egressPort: (key) => browserEgress.open(key),

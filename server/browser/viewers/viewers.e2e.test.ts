@@ -1,8 +1,7 @@
 // People's views of a bot's browser on real Chrome: the page fills the panel at the screen's real scale, frames wait
 // for acknowledgements, the bot's clicks land where they aim while people watch, no window outgrows its screen, and a
 // phone's v1 session matches the golden recorded on agent-browser.
-import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BrowserEvidence } from "../../browser-evidence.ts";
@@ -94,27 +93,7 @@ suite("viewers of the new browser on real Chrome", () => {
   const pageSize = (target: BrowserTarget) => real.peek<[number, number, number]>(target, "[innerWidth, innerHeight, devicePixelRatio]");
   const same = (expected: unknown[]) => (actual: unknown[]) => JSON.stringify(actual) === JSON.stringify(expected);
 
-  it("delivers the identical verification PNG only to the opted-in local test viewer", async () => {
-    const target = await opened(fx.page("/qa-verify", '<!doctype html><button id="save" onclick="document.querySelector(\'#status\').textContent=\'Saved\';this.disabled=true">Save</button><p id="status">Ready</p>'));
-    const recording = await watch(target, { size: { width: 1280, height: 800 } });
-    const ordinary = await watch(target, {});
-    await recording.viewer.input({type:"recordingEvidence",enabled:true});
-    expect((await real.call(target, "agent_browser_click", {selector:"#save"})).isError).toBeUndefined();
-    const result = await real.call(target, "agent_browser_verify", {caseId:"save-001", assertions:[{selector:"#status",check:"text",expected:"Saved"},{selector:"#save",check:"disabled"}],timeoutMs:3000});
-    expect(result.isError, real.text(result)).toBeUndefined();
-    const report = JSON.parse(result.content[0]!.text!);
-    expect(report.status).toBe("PASS");
-    const marker = recording.outputs.find((event): event is Extract<ViewerOutput,{type:"verification"}> => event.type==="verification" && event.caseId==="save-001");
-    expect(marker?.png).toBeDefined();
-    const data = Buffer.from(marker!.png!, "base64");
-    expect(data.equals(readFileSync(report.evidence.path))).toBe(true);
-    expect(createHash("sha256").update(data).digest("hex").slice(0,20)).toBe(report.evidence.frameId);
-    expect(ordinary.outputs.find(event => event.type==="verification")).not.toHaveProperty("png");
-    await recording.viewer.close();
-    await ordinary.viewer.close();
-  }, hostTimeout(90_000));
-
-  it("keeps several real test cases in one evidence run and releases the local recording scope", async () => {
+  it("keeps several real test cases in one evidence run and releases the run", async () => {
     const root = mkdtempSync(join(tmpdir(), "omb-real-evidence-"));
     const evidence = new BrowserEvidence({ root });
     let isolated: RealService | undefined;
@@ -130,8 +109,6 @@ suite("viewers of the new browser on real Chrome", () => {
         if (output.type === "frame") output.ack();
         else outputs.push(output);
       });
-      expect(outputs).toContainEqual({ type: "recordingRun", run: { threadId: run.threadId, runId: run.generation } });
-      await viewer.input({ type: "recordingEvidence", enabled: true });
       expect((await call("agent_browser_click", { selector: "#save" })).isError).toBeUndefined();
       for (const [caseId, expected, status] of [["saved", "Saved", "PASS"], ["wrong", "Wrong", "FAIL"]] as const) {
         const reply = await call("agent_browser_verify", { caseId, assertions: [{ selector: "#status", check: "text", expected }], timeoutMs: 800 });
@@ -141,8 +118,8 @@ suite("viewers of the new browser on real Chrome", () => {
         expect(step).toMatchObject({ caseId, status });
       }
       await isolated.service.finishEvidenceRun(run);
-      expect(outputs.filter(output => output.type === "recordingRun").at(-1)).toEqual({ type: "recordingRun", run: null });
       expect(evidence.list(run.threadId).steps.filter(step => step.kind === "verification")).toHaveLength(2);
+      expect(evidence.list(run.threadId).steps.at(-1)).toMatchObject({kind:"run_end",action:"released"});
       await viewer.close();
     } finally { await isolated?.close(); await removeTempDir(root); }
   }, hostTimeout(90_000));

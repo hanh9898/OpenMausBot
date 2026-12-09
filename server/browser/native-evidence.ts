@@ -1,6 +1,5 @@
 import type { BrowserEvidence, StepRecord } from "../browser-evidence.ts";
 import type { StepContext } from "../browser-steps.ts";
-import type { RecordingRun } from "../../shared/browser-evidence.ts";
 import type { TurnOwner } from "../turn-resources.ts";
 
 export type NativeStep = { kind: "run_start" | "run_end" | "browser_action"; action: string; ok?: boolean; imageSkipped?: string };
@@ -17,16 +16,15 @@ export async function writeNativeStep(store: BrowserEvidence, run: StepContext, 
 }
 
 export class NativeEvidenceRuns {
-  readonly #active = new Map<string, { run: StepContext; notify: (run: RecordingRun | null) => void }>();
+  readonly #active = new Map<string, StepContext>();
   readonly store: BrowserEvidence;
   constructor(store: BrowserEvidence) { this.store = store; }
 
-  async begin(run: StepContext, notify: (run: RecordingRun | null) => void = () => {}): Promise<void> {
+  async begin(run: StepContext): Promise<void> {
     const key = keyOf(run);
     if (!run.record || this.#active.has(key)) return;
-    this.#active.set(key, { run, notify });
-    const kept = await writeNativeStep(this.store, run, { kind: "run_start", action: "start" });
-    if (kept && this.#active.get(key)?.run === run) { try { notify({ threadId: run.threadId, runId: run.generation }); } catch {} }
+    this.#active.set(key, run);
+    await writeNativeStep(this.store, run, {kind:"run_start",action:"start"});
   }
 
   async finish(owner: TurnOwner): Promise<void> {
@@ -34,8 +32,7 @@ export class NativeEvidenceRuns {
     const entry = this.#active.get(key);
     if (!entry) return;
     this.#active.delete(key);
-    try { entry.notify(null); } catch {}
-    await writeNativeStep(this.store, entry.run, {kind:"run_end",action:"released"});
+    await writeNativeStep(this.store, entry, {kind:"run_end",action:"released"});
   }
 
   active(owner: TurnOwner): boolean { return this.#active.has(keyOf(owner)); }

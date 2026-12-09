@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { TestRunEvidence, type TestRunManifest } from "../browser/test-run-evidence.ts";
 import { BrowserEvidence } from "../browser-evidence.ts";
 import { json, readBody } from "../harness/http.ts";
 import { requiredScope, type RequestAuth } from "../request-auth.ts";
@@ -87,6 +88,29 @@ describe("recorded browser step routes", () => {
     const bytes = Buffer.from(await archive.arrayBuffer());
     expect(bytes.length % 512).toBe(0);
     expect(bytes.subarray(0, 10).toString()).toBe("index.json");
+  });
+
+  it("serves test-run files with the conversation visibility gate, and refuses unknown runs", async () => {
+    const {base,evidence}=await serve();
+    const testRunId="testrun-11111111-1111-4111-8111-111111111111";
+    const run: TestRunManifest={v:1,testRunId,threadId:"thread-1",botId:"fixture",generations:[GEN],origins:["https://example.com"],startedAt:1,endedAt:null,state:"recording",outcome:null,reason:null,frames:0,durationMs:0,checkpoints:[],video:null};
+    const runs=new TestRunEvidence(evidence);
+    await runs.start(run);
+    const video=join(evidence.root,"fixture.webm");
+    writeFileSync(video,"synthetic bytes");
+    await runs.finish({...run,state:"stopped",outcome:"COMPLETE"},[],video);
+    const url=`${base}/api/threads/thread-1/evidence/${testRunId}`;
+    const clip=await fetch(url+"/recording.webm");
+    expect(clip.status).toBe(200);
+    expect(clip.headers.get("content-type")).toBe("video/webm");
+    expect(await clip.text()).toBe("synthetic bytes");
+    expect(await (await fetch(url+"/manifest.json")).json()).toMatchObject({testRunId,state:"stopped"});
+    expect((await fetch(url+"/images/references.json")).status).toBe(200);
+    expect((await fetch(url+"/steps.jsonl")).status).toBe(200);
+    expect((await fetch(url.replace("thread-1","other")+"/recording.webm")).status).toBe(404);
+    expect((await fetch(url.replace("thread-1","thread-other")+"/recording.webm")).status).toBe(404);
+    expect(requiredScope("GET",`/api/threads/thread-1/evidence/${testRunId}/recording.webm`)).toBe("client");
+    expect(requiredScope("DELETE",`/api/threads/thread-1/evidence/${testRunId}/recording.webm`)).toBe("admin");
   });
 
   it("is read like the transcript: open to a client session, every other method admin-only", () => {

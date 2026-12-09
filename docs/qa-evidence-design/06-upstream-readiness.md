@@ -6,7 +6,7 @@ Make the proposed feature reviewable and compatible with maintainer conventions 
 
 ## Design
 
-Retain a minimal verifier-only branch as the first independently reviewable patch. Keep additive persistence, conversation review and local recording lifecycle as separate logical changes. Use existing tool schema, turn resources, Evidence Store, viewer protocol, UI design tokens and translations; avoid runtime dependencies and global settings. Keep a fork-only branch for integration until the maintainer responds.
+Retain a minimal verifier-only branch as the first independently reviewable patch. Keep additive persistence, conversation review and agent recording/test-run lifecycle as separate logical changes. Use existing tool schema, turn resources, Evidence Store and existing tool authorization; keep the recording module independent with optional FFmpeg on PATH; avoid global settings. Keep a fork-only branch for integration until the maintainer responds.
 
 Read AGENTS.md, CONTRIBUTING.md, DESIGN.md and docs/verification/README.md. Rebase against the intended upstream revision in a separate checkout; resolve overlap by preserving upstream behavior. Run typecheck, lint, locale checks, file-size ratchet and target unit/DOM suites, then the real Chrome regression lane. Verify GIF/video and source PNG evidence on the actual fixture where applicable. Record results, not merely committed file counts.
 

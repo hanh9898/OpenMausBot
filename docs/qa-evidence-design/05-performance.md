@@ -6,7 +6,7 @@ Keep frequent functional test checkpoints inexpensive as case count grows.
 
 ## Design
 
-Batch assertions in the native verifier. Return structured text rather than screenshots to the model; persist at most one original PNG per checkpoint when explicitly enabled. Keep local recording independent of the model. Use the existing store's limits and bounded UI pagination. Do not introduce a separate database or vector index.
+Batch assertions in the native verifier. Return structured text rather than screenshots to the model; persist at most one original PNG per checkpoint when explicitly enabled. Keep video encoding independent of model image tokens and release capture on the turn boundary. Use the existing store's limits and bounded UI pagination. Do not introduce a separate database or vector index.
 
 ## Fixture measurement
 

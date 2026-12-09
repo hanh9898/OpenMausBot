@@ -7178,20 +7178,5 @@
   "browser.evidence.imageUnavailable": "Ảnh này không còn khả dụng.",
   "browser.evidence.previous": "Trước",
   "browser.evidence.next": "Tiếp",
-  "browser.evidence.refresh": "Làm mới",
-  "browser.recording.review": "Xem lại video",
-  "browser.recording.close": "Đóng",
-  "browser.recording.video": "Tải video",
-  "browser.recording.zoom": "Zoom vào vị trí click",
-  "browser.recording.skipIdle": "Bỏ qua đoạn chờ",
-  "browser.recording.evidence": "Tải ảnh evidence PNG",
-  "browser.recording.evidenceHint": "Ảnh là khung hình hiển thị khi có pointer event, không xác nhận thao tác thành công.",
-  "browser.recording.arm": "Ghi khi bot bắt đầu thao tác",
-  "browser.recording.disarm": "Hủy chờ ghi",
-  "browser.recording.noEvidence": "Không có bằng chứng",
-  "browser.recording.clicks": "Tải thời điểm click",
-  "browser.recording.start": "Ghi video",
-  "browser.recording.stop": "Dừng ghi",
-  "browser.recording.hint": "Chỉ ghi trang thử nghiệm không chứa dữ liệu nhạy cảm, trên thiết bị (tối đa năm phút). Dừng khi lượt chạy kết thúc hoặc rời trang thử nghiệm.",
-  "browser.recording.failed": "Không lưu được video."
+  "browser.evidence.refresh": "Làm mới"
 }

@@ -5,6 +5,10 @@
 // apps/server/src/preview/ServerBrowser.ts (dropTab, adoptPopup, saveDownload, closeIdleAgentTabs), MIT License,
 // Copyright (c) 2026 T3 Tools Inc. (full text in third_party/t3-code/LICENSE); modified: a Chrome per profile behind the
 // CDP driver instead of Playwright contexts, and OpenMausBot's idle close, caps and person/bot control rules.
+import { TestRunEvidence, readTestRun, testRunStatus } from "./test-run-evidence.ts";
+import { AgentRecording, checkRecordingEncoder } from "./agent-recording.ts";
+import { humanChecksIn } from "./cdp/health.ts";
+import { valueInWorld } from "./cdp/evaluate.ts";
 import type { BrowserEvidence } from "../browser-evidence.ts";
 import type { StepContext } from "../browser-steps.ts";
 import { NativeEvidenceRuns, RECORDED_NATIVE_ACTIONS, writeNativeStep } from "./native-evidence.ts";
@@ -167,6 +171,8 @@ function reopenedNote(reopened: NonNullable<Reopened>, temporary: boolean): stri
 
 export class BrowserService {
   readonly #evidenceRuns?: NativeEvidenceRuns;
+  readonly #recordings = new Map<string, AgentRecording>();
+  readonly #recordingCaptures = new WeakMap<AgentRecording, Promise<void>>();
   readonly #options: Required<Pick<BrowserServiceOptions, "callBudgetMs" | "laneWaitMs" | "takeoverMs" | "capacityWaitMs">> & BrowserServiceOptions;
   readonly #profiles = new Map<string, ProfileState>();
   readonly #lanes = new BrowserLanes();
@@ -332,6 +338,7 @@ export class BrowserService {
   /** Chrome went away while nobody was closing it: a crash, or it was killed. */
   #exited(profile: ProfileState, run: Running): void {
     if (profile.run !== run) return;
+    void this.#recordings.get(profile.key)?.finish("browser exited");
     for (const off of run.offs) off();
     profile.run = null;
     profile.tabs.clear();
@@ -360,6 +367,7 @@ export class BrowserService {
     const run = profile.run;
     const opening = profile.opening;
     return this.#barrier(profile, (async () => {
+      const finalizing = this.#recordings.get(profile.key)?.finish("browser closed");
       profile.control.closing = true;
       profile.control.changed();
       try {
@@ -374,6 +382,7 @@ export class BrowserService {
           await run.opened.close().catch(() => undefined);
         }
         await opening?.catch(() => undefined);
+        await finalizing;
       } finally {
         if (profile.run === run) profile.run = null;
         profile.tabs.clear();
@@ -405,6 +414,7 @@ export class BrowserService {
     if (this.#profiles.get(profile.key) !== profile) return;
     this.#eraseFiles(profile.key);
     this.#profiles.delete(profile.key);
+    this.#recordings.delete(profile.key);
   }
 
   #eraseFiles(key: string): void {
@@ -490,21 +500,121 @@ export class BrowserService {
 
   async closeAll(): Promise<void> {
     await Promise.all(this.profiles().map((profile) => this.#stop(profile, null)));
+    await Promise.all([...this.#recordings.values()].map(recording => recording.finish("browser closed")));
   }
 
-  finishEvidenceRun(owner: TurnOwner): Promise<void> {
-    return this.#evidenceRuns?.finish(owner) ?? Promise.resolve();
+  async finishEvidenceRun(owner: TurnOwner): Promise<void> {
+    await Promise.all([this.#evidenceRuns?.finish(owner), ...[...this.#recordings.values()].filter(recording => recording.owner.threadId === owner.threadId && recording.owner.generation === owner.generation).map(recording => recording.finish("turn released"))]);
+  }
+
+  async #recordingCommand(profile: ProfileState, input: { action: "start" | "stop" | "status"; origins?: string[]; testRunId?: string; caseIds?: string[] }, steps?: StepContext): Promise<ToolResult> {
+    if (!steps) return errorResult("Recording requires an active conversation turn.");
+    const previous = this.#recordings.get(profile.key);
+    if (input.action !== "start") {
+      const ownPrevious = previous && previous.owner.botId === steps.botId && previous.owner.threadId === steps.threadId && (previous.matches(steps) || (!previous.active && input.testRunId === previous.id));
+      if (!ownPrevious || (input.testRunId && previous.id !== input.testRunId)) {
+        const evidence = this.#options.evidence;
+        const manifest = evidence && input.testRunId ? readTestRun(evidence.root, steps.threadId, input.testRunId) : null;
+        if (!manifest || manifest.botId !== steps.botId) return textResult(JSON.stringify({state:"idle"}));
+        const status = testRunStatus(evidence!, manifest);
+        return textResult(JSON.stringify({...status, ...(["recording","finalizing"].includes(manifest.state) ? {state:"failed",outcome:"FAILED",reason:"recording interrupted"} : {})}));
+      }
+      if (input.action === "stop") await previous.finish("agent stopped");
+      const status = previous.status();
+      return status.state === "failed" ? errorResult(JSON.stringify(status)) : textResult(JSON.stringify(status));
+    }
+    if (!this.#canRecord(steps) || !this.#options.evidence?.accepts(steps.threadId)) return errorResult("Enable Record browser steps before recording video.");
+    if (previous?.active && previous.matches(steps) && (!input.testRunId || input.testRunId === previous.id)) return textResult(JSON.stringify(previous.status()));
+    if (input.testRunId) return errorResult("Start creates a new test run. Omit testRunId; status and stop can use a previous ID.");
+    if (profile.key !== `bot:${steps.botId}` || this.#options.backend(profile.key).kind !== "local" || profile.run?.opened.surface || profile.run?.opened.display) {
+      return errorResult("Recording is only available in the bot's own isolated browser.");
+    }
+    if (previous) await previous.finish("turn changed");
+    const tab = profile.active();
+    const origins = input.origins ?? [];
+    if (!tab || !origins.length || origins.some(origin => {
+      const parsed = URL.parse(origin);
+      return !parsed || !["https:", "http:"].includes(parsed.protocol) || parsed.origin !== origin;
+    })) return errorResult("Open the test page and supply its exact authorized http(s) origins.");
+    try { await checkRecordingEncoder(); } catch { return errorResult("Video recording requires FFmpeg on the server."); }
+    const recording = new AgentRecording(steps, origins, tab.page.targetId, new TestRunEvidence(this.#options.evidence!), input.caseIds);
+    try { await recording.begin(); } catch { return errorResult("Test run evidence storage is unavailable or full."); }
+    this.#recordings.set(profile.key, recording);
+    const off = profile.control.onChange(() => {
+      if (profile.control.owner !== null || profile.control.closing || profile.control.uncertain) void recording.finish("control changed");
+    });
+    const timer = setInterval(() => {
+      if (!recording.active) return;
+      if (recording.expired) { void recording.finish("recording limit"); return; }
+      void this.#sampleRecording(profile, recording).catch(() => recording.finish("capture failed"));
+    }, 500);
+    timer.unref();
+    recording.disposeWith(() => { off(); clearInterval(timer); });
+    await this.#sampleRecording(profile, recording);
+    if (recording.active && recording.status().frames === 0) await this.#sampleRecording(profile,recording);
+    if (recording.active && recording.status().frames === 0) await this.#sampleRecording(profile,recording);
+    return recording.active ? textResult(JSON.stringify(recording.status())) : errorResult(JSON.stringify(recording.status()));
+  }
+
+  #sampleRecording(profile: ProfileState, recording: AgentRecording): Promise<void> {
+    const pending = this.#recordingCaptures.get(recording);
+    if (pending) return pending;
+    const capture = this.#captureRecording(profile, recording).finally(() => this.#recordingCaptures.delete(recording));
+    this.#recordingCaptures.set(recording, capture);
+    return capture;
+  }
+
+  async #captureRecording(profile: ProfileState, recording: AgentRecording): Promise<void> {
+    if (!recording.active) return;
+    const tab = profile.active();
+    const blocked = (): string | null => {
+      if (!recording.active) return "recording ended";
+      if (!this.#canRecord(recording.owner)) return "permission revoked";
+      if (!profile.run?.browser.connected || profile.control.closing) return "browser closed";
+      if (profile.control.owner !== null || profile.control.uncertain || profile.run.opened.personControl?.holding()) return "control changed";
+      if (!tab || profile.active() !== tab || tab.page.targetId !== recording.tabId) return "tab changed";
+      if (tab.page.auth.pending || tab.page.dialogs.pending || tab.page.secrets.armed || this.#holds.sessions().includes(profile.session)) return "authentication or dialog";
+      const address = URL.parse(tab.page.url());
+      if (humanChecksIn(tab.page.frames.all()).length || /\/(?:captcha|verify\/(?:captcha|traffic))(?:\/|$)/i.test(address?.pathname ?? "")) return "human check";
+      if (/\/(?:sign-?in|login)(?:\/|$)/i.test(address?.pathname ?? "")) return "authentication or dialog";
+      if (!recording.origins.has(address?.origin ?? "")) return "origin changed";
+      return null;
+    };
+    if (recording.expired) { await recording.finish("recording limit"); return; }
+    const reason = blocked();
+    if (reason || !tab) { await recording.finish(reason ?? "tab changed"); return; }
+    try {
+      const loader = tab.page.lifecycle.loaderId;
+      const sensitive = async () => (await Promise.all(tab.page.frames.all().map(frame => valueInWorld<boolean>(tab.page.frames, frame.id,
+        `(() => { const selector = 'input[type="password"], input[autocomplete="one-time-code"], input[autocomplete^="cc-"]'; const scan = root => !!root.querySelector(selector) || Array.from(root.querySelectorAll("*")).some(el => el.shadowRoot && scan(el.shadowRoot)); return scan(document); })()`)))).some(value => value !== false);
+      if (await sensitive()) { await recording.finish("authentication or navigation"); return; }
+      const before = blocked();
+      if (before) { await recording.finish(before); return; }
+      if (loader !== tab.page.lifecycle.loaderId) { await recording.captureFailed(); return; }
+      const shot = await profile.hub.paused(tab, () => tab.page.screenshot({ format: "jpeg", quality: 65 }));
+      if (await sensitive()) { await recording.finish("authentication or navigation"); return; }
+      const after = blocked();
+      if (!after && loader === tab.page.lifecycle.loaderId) recording.add(shot.data);
+      else if (after) await recording.finish(after);
+      else await recording.captureFailed();
+    } catch {
+      const reason = blocked();
+      if (reason) await recording.finish(reason);
+      else await recording.captureFailed();
+    }
   }
 
   #canRecord(steps: StepContext): boolean {
     return steps.record && this.#options.recordingAllowed?.(steps) !== false;
   }
 
-  async #recordAction(steps: StepContext, tool: string, result: ToolResult, assertActive?: () => void): Promise<void> {
+  async #recordAction(profile: ProfileState, steps: StepContext, tool: string, result: ToolResult, assertActive?: () => void): Promise<void> {
     if (!this.#options.evidence || !this.#evidenceRuns?.active(steps) || !this.#canRecord(steps) || !RECORDED_NATIVE_ACTIONS.has(tool)) return;
     try {
       assertActive?.();
-      await writeNativeStep(this.#options.evidence, steps, { kind: "browser_action", action: tool, ok: !result.isError });
+      const kept = await writeNativeStep(this.#options.evidence, steps, { kind: "browser_action", action: tool, ok: !result.isError });
+      const recording = this.#recordings.get(profile.key);
+      if (kept && recording?.matches(steps)) recording.note(kept);
     } catch { /* Recording does not change the action result. */ }
   }
 
@@ -569,6 +679,10 @@ export class BrowserService {
     }
     const parsed = parseToolCall(name, (params as { arguments?: unknown } | null)?.arguments);
     if (!parsed.ok) return errorResult(parsed.error);
+    if (parsed.call.name === "agent_browser_recording" && parsed.call.input.action !== "start") {
+      beforeDispatch?.();
+      return this.#recordingCommand(profile, parsed.call.input, steps);
+    }
     let run: Running;
     try {
       const started = await this.#startedBy(profile, deadline);
@@ -586,9 +700,12 @@ export class BrowserService {
     control.call = parsed.call.name;
     try {
       if (steps && this.#evidenceRuns) {
-        if (this.#canRecord(steps)) await this.#evidenceRuns.begin(steps, (active) => profile.hub.recordingRun(active));
+        if (this.#canRecord(steps)) await this.#evidenceRuns.begin(steps);
         else await this.#evidenceRuns.finish(steps);
       }
+      if (parsed.call.name === "agent_browser_recording") return await this.#recordingCommand(profile, parsed.call.input, steps);
+      const recording = this.#recordings.get(profile.key);
+      if (recording?.active && (!steps || !recording.matches(steps))) await recording.finish("turn changed");
       const result = await executeTool(this.#context(profile, run, deadline, botId, steps, beforeDispatch), parsed.call);
       if (
         !profile.temporary &&
@@ -610,7 +727,13 @@ export class BrowserService {
         ).catch(() => undefined);
       }
       beforeDispatch?.();
-      if (steps) await this.#recordAction(steps, parsed.call.name, result, beforeDispatch);
+      if (steps) await this.#recordAction(profile, steps, parsed.call.name, result, beforeDispatch);
+      if (recording?.active && steps && recording.matches(steps) && (RECORDED_NATIVE_ACTIONS.has(parsed.call.name) || parsed.call.name === "agent_browser_verify")) {
+        await this.#sampleRecording(profile, recording);
+      }
+      if (parsed.call.name === "agent_browser_verify" && steps && recording?.matches(steps) && recording.active && result.content[0]?.type === "text") {
+        try { result.content[0].text = JSON.stringify({...JSON.parse(result.content[0].text),testRunId:recording.id}); } catch {}
+      }
       return shapeResult(result, parsed.call.name);
     } catch (error) {
       if (isUnanswered(error)) {
@@ -661,9 +784,10 @@ export class BrowserService {
         assertActive?.();
         if (!this.#canRecord(steps) || !this.#evidenceRuns?.active(steps)) return null;
         const kept = await recordVerification(this.#options.evidence!, steps, report, png);
+        const recording = this.#recordings.get(profile.key);
+        if (kept && recording?.matches(steps)) recording.note(kept);
         return kept ? { step: kept.step, runId: steps.generation, imageUrl: kept.image ? `/api/threads/${steps.threadId}/evidence/${steps.generation}/${kept.image}` : null, imageSkipped: kept.imageSkipped } : null;
       } : undefined,
-      verification: (tab, result, png, region) => profile.hub.verification(tab, { type: "verification", ...result }, png, region),
       downloads: () => run.browser.downloads?.list() ?? [],
       personHolds: () => run.opened.personControl?.holding() ?? false,
     };
@@ -776,6 +900,7 @@ export class BrowserService {
       await this.running(profile);
       return profile.control.agent(null, async () => {
         const tab = profile.active();
+        await this.#recordings.get(profile.key)?.finish("sign-in");
         const filled = await fn();
         if (filled.held) this.#holds.hold(profile.session, { ...filled.held, ...(tab ? { tab: tab.page.targetId } : {}) });
         return filled;

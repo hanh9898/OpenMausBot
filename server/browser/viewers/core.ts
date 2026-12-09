@@ -25,8 +25,7 @@ import type { Tab } from "../tabs.ts";
 import { ACCEPT_OF, chooseOption, cursorAt, editableAt, selectAt, type SelectPopup } from "./popups.ts";
 import { DrawnView, type FrameMetadata } from "./drawn-view.ts";
 import { answerPick, type PagePick } from "./pick.ts";
-import type { EvidenceReference, RecordingRun } from "../../../shared/browser-evidence.ts";
-import { VerificationFeed } from "./verification.ts";
+import { PointerFeed } from "./pointer-feed.ts";
 import { ViewerHold } from "./hold.ts"; import { covered } from "./cover.ts";
 import { fitsScreen, MIN_WINDOW_WIDTH, requestedSize, VIEWPORT_PRESETS, viewportFor, ZOOM_LIMITS, zoomedLayout, type ViewportSetting } from "./viewport.ts";
 
@@ -58,8 +57,6 @@ export type ViewerOutput =
   | { type: "clipboard"; text: string } | { type: "extensions"; extensions: InstalledExtension[] }
   | { type: "probe"; x: number; y: number; editable: boolean }
   | { type: "picked"; id: string; pick: PagePick | null }
-  | { type: "recordingRun"; run: RecordingRun | null }
-  | { type: "verification"; caseId: string; status: "PASS" | "FAIL" | "ERROR"; frameId: string | null; reference?: EvidenceReference; png?: string; pointer?: { x: number; y: number; width: number; height: number; phase: "move" | "click" } }
   | { type: "pointer"; phase: "move" | "click"; x: number; y: number; sequence: number }
   | { type: "fileChooser"; id: string; multiple: boolean; accept: string }
   | { type: "fileChooserClosed"; id: string }
@@ -432,7 +429,7 @@ export class ViewerHub {
   #authOffered: { viewer: Viewer; id: string } | null = null;
   #offering: Promise<void> = Promise.resolve();
   readonly #loading = new WeakMap<Tab, boolean>();
-  readonly #verification = new VerificationFeed();
+  readonly #pointer = new PointerFeed();
   #capturing = new Map<Tab, number>();
   #applied: string | null = null;
   /** The page size and zoom last applied, which viewers map their input with. */
@@ -539,7 +536,6 @@ export class ViewerHub {
       await viewer.hide(this.#hold.hides(viewer) || covered(viewer));
       void this.#resizeForViewers().catch(() => undefined);
       viewer.push(this.controlFor(viewer));
-      this.#verification.syncRun(viewer);
       viewer.push({ type: "viewport", ...(this.#shown ?? { ...zoomedLayout(this.viewport(), this.zoom), zoom: this.zoom }), setting: this.setting });
       this.pushTabs(viewer);
       viewer.push(this.statusFor());
@@ -736,16 +732,8 @@ export class ViewerHub {
     this.broadcast({ type: "popup", tabId: tab.id }, { holderOnly: true });
   }
 
-  recordingRun(run: RecordingRun | null): void {
-    this.#verification.setRun(run, this.viewers);
-  }
-
-  verification(tab: Tab, result: Extract<ViewerOutput, { type: "verification" }>, png?: Buffer, region?: { width: number; height: number }): void {
-    this.#verification.verification(tab, result, this.viewers, viewer => !this.#hold.hides(viewer) && this.controlFor(viewer).canOperate, png, region);
-  }
-
   pointer(tab: Tab): PointerReporter | undefined {
-    return this.#verification.pointer(tab, () => [...this.viewers].filter(viewer => viewer.tab === tab && viewer.options.pointer), () => this.#shown);
+    return this.#pointer.pointer(() => [...this.viewers].filter(viewer => viewer.tab === tab && viewer.options.pointer));
   }
 
   /**
@@ -775,9 +763,6 @@ export class ViewerHub {
     const control = this.host.control;
     if (message.type !== "resize" && message.type !== "frameCap") this.host.used();
     switch (message.type) {
-      case "recordingEvidence":
-        this.#verification.setRecording(viewer, message.enabled === true && viewer.options.pointer && viewer.options.frames && !this.#hold.hides(viewer) && control.owner === null);
-        return;
       case "wake":
         await this.host.running().catch(() => viewer.push({ type: "asleep" }));
         return;

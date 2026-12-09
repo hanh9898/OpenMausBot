@@ -8,6 +8,7 @@ import { isAbsolute, join, relative } from "node:path";
 import type { Writable } from "node:stream";
 
 
+import { TEST_RUN_ID, testRunExport, testRunMedia } from "./browser/test-run-evidence.ts";
 import { writeFileAtomic } from "./atomic.ts";
 
 export interface StepRecord {
@@ -143,6 +144,10 @@ export class BrowserEvidence {
       bytes = 0;
       const dir = join(this.root, threadId);
       for (const generation of directories(dir)) {
+        if (TEST_RUN_ID.test(generation)) {
+          bytes += testRunMedia(this.root, threadId, generation).reduce((sum, file) => sum + size(file), 0);
+          continue;
+        }
         for (const name of files(join(dir, generation))) {
           if (IMAGE_FILE.test(name)) bytes += size(join(dir, generation, name));
         }
@@ -165,6 +170,19 @@ export class BrowserEvidence {
 
   accepts(threadId: string): boolean {
     return THREAD_ID.test(threadId) && this.threadStepSize(threadId) < EVIDENCE_LIMITS.threadStepBytes;
+  }
+
+  async keepTestRun(threadId: string, id: string, bytes: number, stepBytes: number, write: () => void): Promise<void> {
+    await this.sweep();
+    if (!THREAD_ID.test(threadId) || !TEST_RUN_ID.test(id) || (this.deps && !this.deps.threadExists(threadId)) ||
+        this.budget.low || this.threadSize(threadId) + bytes > EVIDENCE_LIMITS.threadBytes ||
+        this.threadStepSize(threadId) + stepBytes > EVIDENCE_LIMITS.threadStepBytes ||
+        (this.totalBytes ?? 0) + bytes > this.budget.cap) throw new Error("Test run evidence storage is full or unavailable.");
+    write();
+    this.threadBytes.set(threadId, this.threadSize(threadId) + bytes);
+    this.stepBytes.set(threadId, this.threadStepSize(threadId) + stepBytes);
+    if (this.totalBytes !== null) this.totalBytes += bytes;
+    this.active.set(`${threadId}/${id}`, this.now());
   }
 
   /** Created empty and 0600 first, so the engine's write keeps that mode. */
@@ -279,6 +297,9 @@ export class BrowserEvidence {
       if (path) files.set(`${step.generation}/${step.image}`, path);
       return { ...rest, image: path ? `${step.generation}/${step.image}` : null };
     });
+    for (const id of directories(join(this.root, threadId)).filter(id => TEST_RUN_ID.test(id))) {
+      for (const [name, path] of testRunExport(this.root, threadId, id)) files.set(name, path);
+    }
     const write = (chunk: Buffer) => new Promise<void>((resolve, reject) => {
       if (out.destroyed || out.writableEnded) { reject(new Error("The download was closed.")); return; }
       if (out.write(chunk)) { resolve(); return; }
@@ -350,7 +371,7 @@ export class BrowserEvidence {
       const dir = join(this.root, candidate.thread, candidate.generation);
       let freed = 0;
       for (const name of files(dir)) {
-        if (!IMAGE_FILE.test(name)) continue;
+        if (!IMAGE_FILE.test(name) && !(TEST_RUN_ID.test(candidate.generation) && name === "recording.webm")) continue;
         const bytes = size(join(dir, name));
         try { unlinkSync(join(dir, name)); freed += bytes; } catch {}
       }
@@ -391,6 +412,10 @@ export class BrowserEvidence {
           continue;
         }
         stepTotal += size(join(gen, STEPS_FILE));
+        if (TEST_RUN_ID.test(generation)) {
+          threadTotal += testRunMedia(this.root, thread, generation).reduce((sum, file) => sum + size(file), 0);
+          continue;
+        }
         for (const name of files(gen)) {
           if (IMAGE_FILE.test(name)) threadTotal += size(join(gen, name));
         }

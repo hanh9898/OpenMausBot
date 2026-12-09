@@ -69,11 +69,11 @@ function setup(options: Partial<BrowserServiceOptions> = {}, startUrls?: string[
 }
 
 describe("the bots' browser tools", () => {
-  it("advertises 22 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
+  it("advertises 23 tools and restart_browser, with OpenMausBot's names and no launch settings", async () => {
     const { service, target } = setup();
     const listed = await service.agentRpc(target, "tools/list", {}) as { tools: Array<{ name: string; inputSchema: { properties?: Record<string, unknown> } }> };
     expect(listed.tools.map((tool) => tool.name)).toEqual(TOOL_LIST.map((tool) => tool.name));
-    expect(listed.tools).toHaveLength(23);
+    expect(listed.tools).toHaveLength(24);
     for (const tool of listed.tools) {
       for (const owned of ["session", "extraArgs", "headed", "path", "allowedDomains"]) expect(tool.inputSchema.properties ?? {}).not.toHaveProperty(owned);
     }
@@ -127,20 +127,16 @@ describe("the bots' browser tools", () => {
     const off=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",run) as {content:Array<{text:string}>};
     expect(JSON.parse(off.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
     expect(evidence.list(run.threadId).steps).toEqual([]);
-    expect(outputs.filter(output => output.type === "recordingRun")).toEqual([{type:"recordingRun",run:null}]);
     const missing=await service.agentRpc(target,"tools/call",params,undefined,"bot-a") as {content:Array<{text:string}>};
     expect(JSON.parse(missing.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
     const on=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
     const result=JSON.parse(on.content[0]!.text);
     expect(result).toMatchObject({status:"PASS",runId:run.generation,recordedStep:expect.any(Number),evidence:{path:expect.stringContaining("/api/threads/thread-test/evidence/")}});
-    expect(outputs.find(output=>output.type==="recordingRun" && output.run!==null)).toEqual({type:"recordingRun",run:{threadId:run.threadId,runId:run.generation}});
-    expect(outputs.find(output=>output.type==="verification" && output.reference)).toMatchObject({reference:{runId:run.generation,recordedStep:result.recordedStep}});
     await service.agentRpc(target,"tools/call",{name:"agent_browser_click",arguments:{selector:"#go"}},undefined,"bot-a",{...run,record:true});
     allowed=false;
     const revoked=await service.agentRpc(target,"tools/call",params,undefined,"bot-a",{...run,record:true}) as {content:Array<{text:string}>};
     expect(JSON.parse(revoked.content[0]!.text)).toMatchObject({status:"PASS",evidence:null});
     await service.finishEvidenceRun(run);
-    expect(outputs.filter(output=>output.type==="recordingRun").at(-1)).toEqual({type:"recordingRun",run:null});
     await viewer.close();
     const entries=evidence.list(run.threadId).steps;
     expect(entries.map(step=>step.kind)).toEqual(["run_start","verification","browser_action","run_end"]);

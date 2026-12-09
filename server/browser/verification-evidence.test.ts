@@ -24,7 +24,9 @@ describe("native verification evidence",()=>{
     const one=await recordVerification(store,run,report,image);
     expect(one).toMatchObject({caseId:"QA-01",runId:run.generation,status:"PASS",image:expect.stringMatching(/\.png$/)});
     const file=store.imageFile(run.threadId,run.generation,one!.image!);
-    expect(file).not.toBeNull(); expect(readFileSync(file!)).toEqual(image); expect(statSync(file!).mode&0o777).toBe(0o600);
+    expect(file).not.toBeNull(); expect(readFileSync(file!)).toEqual(image);
+    // Windows reports writable files as 0666; POSIX mode bits do not describe its ACLs.
+    if (process.platform !== "win32") expect(statSync(file!).mode&0o777).toBe(0o600);
     const two=await recordVerification(store,run,{...report,caseId:"QA-02"},image);
     expect(two?.sameAsStep).toBe(one!.step);
     const reopened=new BrowserEvidence({root:store.root});

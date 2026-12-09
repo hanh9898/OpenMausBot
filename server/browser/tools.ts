@@ -18,6 +18,12 @@ const timeoutMs = z.number().int().min(0).max(60_000).describe("How long to wait
 const point = z.object({ ref: ref.optional(), selector: selector.optional(), x: x.optional(), y: y.optional() });
 
 export const TOOL_INPUTS = {
+  agent_browser_recording: z.object({
+    action: z.enum(["start", "stop", "status"]),
+    testRunId: z.string().regex(/^testrun-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u).optional().describe("A previously returned test run ID for status or stop."),
+    caseIds: z.array(z.string().min(1).max(80).regex(/^[a-zA-Z0-9_.-]+$/u)).min(1).max(50).optional().describe("Expected verification case IDs for the test report. Without a declared complete set the run verdict is BLOCKED."),
+    origins: z.array(z.string().max(300)).min(1).max(8).optional().describe("Exact http(s) origins authorized for this test, required for start. No paths or wildcards."),
+  }),
   agent_browser_status: z.object({ tab: actTab.optional() }),
   agent_browser_open: z.object({
     url: z.string().max(8_192).optional().describe("The address to open: http(s), about:blank or data:. A bare host such as example.com means https. Omit it to start the browser on its current page."),
@@ -144,6 +150,7 @@ export type ToolName = keyof typeof TOOL_INPUTS;
 export type ToolInput<N extends ToolName> = z.output<(typeof TOOL_INPUTS)[N]>;
 
 const DESCRIPTIONS: Record<ToolName, string> = {
+  agent_browser_recording: "Start, stop or check a sampled browser test video, only when the person requested recording. Start requires authorized non-sensitive test origins and Record browser steps enabled. Stop finalizes a WebM and manifest in conversation evidence; attach the returned video file. Do not record sign-in, credentials or private pages.",
   agent_browser_status: "Your browser's state: its tabs, the tab in front with its address, title and loading state, who controls it, any open dialog or file picker, and finished downloads with their file paths. Download files and IDs expire when the browser closes, sleeps or restarts; copy files you need to keep.",
   agent_browser_open: "Open a page in your browser and answer with its snapshot: the page's accessibility tree with element refs (e12) that the other tools act on. Waits for the page to load, at most 15 s.",
   agent_browser_navigate: "Go to an address in the current tab, or go back, forward or reload. Refs from earlier snapshots stop applying to the new page.",

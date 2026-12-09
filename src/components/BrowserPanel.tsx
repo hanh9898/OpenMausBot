@@ -440,8 +440,6 @@ export function LiveBrowser({ bot, signIn, page }: { bot: Bot; signIn?: BrowserS
           key={`${attempt}:${stream ? "stream" : "live"}:${bot.threadId ?? ""}:${bot.browserProfile ?? ""}${desktopView ? ":desktop" : ""}`}
           ref={surface}
           connect={connect}
-          recordable={stream && !desktopView && !paneMode && bot.recordBrowserSteps === true}
-          recordingThreadId={bot.threadId}
           input={interact}
           label={t("browser.panel.pageLabel", { name: bot.name })}
           onClient={onClient}
