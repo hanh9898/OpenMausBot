@@ -57,6 +57,8 @@ export interface DeleteLeftoversDeps {
   keptAttachments(): ReadonlySet<string> | null;
   /** Removes these stored uploads, by name (attachments.ts deleteAttachments). */
   deleteAttachments(names: readonly string[]): void;
+  /** Removes the Codex instruction receipts of these deleted conversations; later writes for them are ignored. */
+  deleteInstructionReceipts?(threadIds: readonly string[], nativeThreadIdsByThread: ReadonlyMap<string, readonly string[]>): void;
   engineFolders(): EngineSessionFolders;
   layers: MemoryLayerRecords;
   /** Resolves once no git is running on the bot's checkpoints: Windows cannot remove a folder a process still has open. */
@@ -350,6 +352,7 @@ export function createDeleteLeftovers(deps: DeleteLeftoversDeps) {
     attempt("engine sessions", () => removeSessions(new Set([...threads.values()].flatMap((found) => [...found.sessions]))));
     for (const threadId of threads.keys()) attempt(`box uploads of ${threadId}`, () => removeBoxUploads(threadId));
     for (const threadId of threads.keys()) attempt(`notes of ${threadId}`, () => removeThreadNotes(threadId));
+    if (threads.size) attempt("instruction receipts", () => deps.deleteInstructionReceipts?.([...threads.keys()], new Map([...threads].map(([threadId, found]) => [threadId, [...found.sessions]]))));
     for (const botId of bots) removeBot(botId);
     if (deps.folders) {
       const folders = deps.folders;

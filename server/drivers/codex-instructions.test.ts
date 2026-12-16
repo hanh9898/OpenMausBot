@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { DATA_DIR } from "../config.ts";
-import { CODEX_CHATGPT_INSTRUCTION_LIMIT, CODEX_INJECTED_CHAR_LIMIT, CODEX_LINUX_SANDBOX_NOTE, codexDeveloperInstructions, codexInstructionLimit, codexSandboxNote, codexStableLayout, noteCodexCompaction, syncCodexInstructions } from "./codex-instructions.ts";
+import { CODEX_CHATGPT_INSTRUCTION_LIMIT, CODEX_INJECTED_CHAR_LIMIT, CODEX_LINUX_SANDBOX_NOTE, codexDeveloperInstructions, codexInstructionLimit, codexSandboxNote, codexStableLayout, deleteCodexInstructionReceipts, noteCodexCompaction, syncCodexInstructions } from "./codex-instructions.ts";
 import { customApprovalParams, namedApprovalParams } from "./codex-approval-config.ts";
 import { CodexRpcError } from "./codex-errors.ts";
 
@@ -189,13 +189,13 @@ describe("Codex instruction receipts", () => {
     expect(first.deliverVolatile).toBe(true);
     const path = receiptPath(key, "native");
     const pending = JSON.parse(readFileSync(path, "utf8"));
-    expect(pending).toEqual({ instructions: expect.any(String), injected: expect.any(Number) });
+    expect(pending).toEqual({ instructions: expect.any(String), injected: expect.any(Number), thread: expect.any(String) });
     const retry = await syncCodexInstructions(key, "native", "rules", "memory v1", true, request);
     expect(retry.deliverVolatile).toBe(true);
     expect(first.commitVolatile).toBeTypeOf("function");
     first.commitVolatile?.();
     const committed = JSON.parse(readFileSync(path, "utf8"));
-    expect(committed).toEqual({ instructions: pending.instructions, volatile: expect.any(String), injected: pending.injected });
+    expect(committed).toEqual({ instructions: pending.instructions, volatile: expect.any(String), injected: pending.injected, thread: pending.thread });
     const after = await syncCodexInstructions(key, "native", "rules", "memory v1", true, request);
     expect(after.deliverVolatile).toBe(false);
     expect(after.commitVolatile).toBeNull();
@@ -686,6 +686,54 @@ describe("Codex section updates", () => {
     const lone = randomUUID();
     await run(lone, false, [["soul", "Rules", "Be brief."]]);
     expect((await run(lone, true, [["soul", "Rules", "Be thorough."]])).sent).toContain("The following replaces the previous developer instruction block");
+  });
+
+  it("removes a deleted conversation's readable openings and keeps another conversation's receipt", async () => {
+    const key = randomUUID();
+    const other = randomUUID();
+    const marker = `Person marker ${randomUUID()}.`;
+    const otherMarker = `Other person marker ${randomUUID()}.`;
+    await run(key, false, [["persona", "Identity", `You are ${marker}`]]);
+    await run(other, false, [["persona", "Identity", `You are ${otherMarker}`]]);
+    const path = receiptPath(key, "native");
+    expect(readFileSync(path, "utf8")).toContain(marker);
+    deleteCodexInstructionReceipts([key]);
+    expect(existsSync(path)).toBe(false);
+    expect(readFileSync(receiptPath(other, "native"), "utf8")).toContain(otherMarker);
+    expect(() => deleteCodexInstructionReceipts([randomUUID()])).not.toThrow();
+    expect(() => deleteCodexInstructionReceipts([key])).not.toThrow();
+    const corrupt = join(DATA_DIR, "codex-instructions", "corrupt.sha256");
+    writeFileSync(corrupt, "{");
+    expect(() => deleteCodexInstructionReceipts([key])).not.toThrow();
+    rmSync(corrupt, { force: true });
+  });
+
+  it("removes a legacy receipt when the deleted conversation's native session is known", () => {
+    const key = randomUUID();
+    const path = receiptPath(key, "native-legacy");
+    writeFileSync(path, JSON.stringify({ instructions: createHash("sha256").update("older rules").digest("hex"), injected: 12 }), { mode: 0o600 });
+    deleteCodexInstructionReceipts([key], new Map([[key, ["native-legacy"]]]));
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("does not recreate a deleted conversation's receipt when an update or compaction finishes later", async () => {
+    const key = randomUUID();
+    const rules = (marker: string): Array<[string, string, string]> => [["persona", "Identity", `You are ${marker}.`]];
+    await run(key, false, rules("first"));
+    let finish!: () => void;
+    const request = vi.fn().mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const pending = run(key, true, rules("second marker"), request);
+    const path = receiptPath(key, "native");
+    expect(readFileSync(path, "utf8")).toContain("first");
+    deleteCodexInstructionReceipts([key]);
+    expect(existsSync(path)).toBe(false);
+    finish();
+    const { result } = await pending;
+    result.commitVolatile?.();
+    noteCodexCompaction(key, "native");
+    expect(existsSync(path)).toBe(false);
+    await run(key, true, rules("third marker"));
+    expect(existsSync(path)).toBe(false);
   });
 });
 

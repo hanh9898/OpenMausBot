@@ -1,7 +1,7 @@
 // Codex owns history; this receipt only remembers which bot rules and which
 // volatile context digest the native thread last carried.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { DATA_DIR } from "../config.ts";
 import { writeFileAtomic } from "../atomic.ts";
@@ -47,6 +47,8 @@ export interface CodexInstructionReceipt {
   launchedSections?: Record<string, string>;
   /** Label and opening words of each section text above, by its digest, so an update can point the model at the earlier text. */
   openings?: Record<string, [string, string]>;
+  /** Digest of the conversation id that owns this receipt, so deletion can find it. */
+  thread?: string;
 }
 
 export interface SyncCodexInstructionsOptions {
@@ -200,8 +202,50 @@ function sectionsUpdate(
   return skipped && parts.length > 0 ? `${SECTIONS_PREFIX}\n\n${parts.join("\n\n")}` : undefined;
 }
 
+const RECEIPT_DIR = join(DATA_DIR, "codex-instructions");
 const receiptPath = (key: string, nativeThreadId: string) =>
-  join(DATA_DIR, "codex-instructions", `${digest(JSON.stringify([key, nativeThreadId]))}.sha256`);
+  join(RECEIPT_DIR, `${digest(JSON.stringify([key, nativeThreadId]))}.sha256`);
+const forgotten = new Set<string>();
+const MAX_FORGOTTEN = 10_000;
+
+function writeReceipt(key: string, nativeThreadId: string, receipt: CodexInstructionReceipt): void {
+  if (forgotten.has(key)) return;
+  mkdirSync(RECEIPT_DIR, { recursive: true });
+  writeFileAtomic(receiptPath(key, nativeThreadId), JSON.stringify({ ...receipt, thread: digest(key) }), { mode: 0o600 });
+}
+
+/** Removes every Codex instruction receipt of these conversations; a later write for one is ignored. */
+export function deleteCodexInstructionReceipts(
+  keys: Iterable<string>,
+  nativeThreadIdsByKey?: ReadonlyMap<string, Iterable<string>>,
+): void {
+  const owners = new Set<string>();
+  for (const key of keys) {
+    owners.add(digest(key));
+    for (const nativeThreadId of nativeThreadIdsByKey?.get(key) ?? []) rmSync(receiptPath(key, nativeThreadId), { force: true });
+    forgotten.delete(key);
+    forgotten.add(key);
+    if (forgotten.size > MAX_FORGOTTEN) forgotten.delete(forgotten.keys().next().value!);
+  }
+  if (!owners.size) return;
+  let names: string[];
+  try { names = readdirSync(RECEIPT_DIR); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!name.endsWith(".sha256")) continue;
+    const path = join(RECEIPT_DIR, name);
+    try {
+      const raw = readFileSync(path, "utf8");
+      if (!raw.includes('"thread"')) continue;
+      const parsed: unknown = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && "thread" in parsed && typeof parsed.thread === "string" && owners.has(parsed.thread)) {
+        rmSync(path, { force: true });
+      }
+    } catch { /* unreadable or older receipts name no conversation */ }
+  }
+}
 
 const compactionEpochs = new Map<string, number>();
 const MAX_COMPACTION_EPOCHS = 2_000;
@@ -226,6 +270,7 @@ function parseReceipt(raw: string | undefined): CodexInstructionReceipt | null {
       if (typeof record.instructions === "string" && isFingerprint(record.instructions)) {
         return {
           instructions: record.instructions,
+          ...(typeof record.thread === "string" && isFingerprint(record.thread) ? { thread: record.thread } : {}),
           ...(typeof record.volatile === "string" && isFingerprint(record.volatile) ? { volatile: record.volatile } : {}),
           ...(typeof record.roster === "string" && isFingerprint(record.roster) ? { roster: record.roster } : {}),
           ...(typeof record.launchedInstructions === "string" && isFingerprint(record.launchedInstructions) ? { launchedInstructions: record.launchedInstructions } : {}),
@@ -286,8 +331,7 @@ export function noteCodexCompaction(key: string, nativeThreadId: string): void {
       ...(previous.launchedInstructions !== undefined && launchedSections ? { launchedSections } : {}),
       ...(previous.openings ? { openings: previous.openings } : {}),
     };
-    mkdirSync(join(DATA_DIR, "codex-instructions"), { recursive: true });
-    writeFileAtomic(path, JSON.stringify(compacted), { mode: 0o600 });
+    writeReceipt(key, nativeThreadId, compacted);
   } catch (error) {
     console.error(`codex: could not update instruction receipt after compaction: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -304,7 +348,6 @@ export async function syncCodexInstructions(
   canReset = true,
   options?: SyncCodexInstructionsOptions,
 ): Promise<SyncCodexInstructionsResult> {
-  const directory = join(DATA_DIR, "codex-instructions");
   const path = receiptPath(key, nativeThreadId);
   const roster = options?.roster ?? "";
   const limit = options?.limit ?? CODEX_INJECTED_CHAR_LIMIT;
@@ -346,7 +389,6 @@ export async function syncCodexInstructions(
     // Codex 0.153.4 keeps the old initial developer message until compaction, so an update is appended
     // only on change. Its length is counted before sending, and the rules the thread carries are unknown until Codex
     // accepts: after a crash or lost reply the next turn sends the whole current block. Only a refusal restores both.
-    mkdirSync(directory, { recursive: true });
     const { sections: _carried, ...rest } = previous ?? {};
     const pending: CodexInstructionReceipt = {
       ...rest,
@@ -356,7 +398,7 @@ export async function syncCodexInstructions(
       ...(previous && (previous.launchedInstructions !== undefined ? previous.launchedSections : previous.sections)
         ? { launchedSections: previous.launchedInstructions !== undefined ? previous.launchedSections : previous.sections } : {}),
     };
-    writeFileAtomic(path, JSON.stringify(pending), { mode: 0o600 });
+    writeReceipt(key, nativeThreadId, pending);
     try {
       await request("thread/inject_items", {
         threadId: nativeThreadId,
@@ -368,7 +410,7 @@ export async function syncCodexInstructions(
       });
     } catch (error) {
       if (error instanceof CodexRpcError) {
-        if (previous) writeFileAtomic(path, JSON.stringify(previous), { mode: 0o600 });
+        if (previous) writeReceipt(key, nativeThreadId, previous);
         else rmSync(path, { force: true });
       }
       if (error instanceof Error && /method not found|unknown method|unknown variant `thread\/inject_items`/i.test(error.message)) {
@@ -417,8 +459,7 @@ export async function syncCodexInstructions(
       ...acknowledged,
       ...(resumed && !instructionsChanged && previous?.volatile !== undefined ? { volatile: previous.volatile } : {}),
     };
-    mkdirSync(directory, { recursive: true });
-    writeFileAtomic(path, JSON.stringify(persisted), { mode: 0o600 });
+    writeReceipt(key, nativeThreadId, persisted);
   }
   const finalRoster = trackingRoster ? rosterFingerprint : undefined;
   const needsCommit =
@@ -437,8 +478,7 @@ export async function syncCodexInstructions(
           volatile: volatileFingerprint,
           ...(finalRoster !== undefined ? { roster: finalRoster } : {}),
         };
-        mkdirSync(directory, { recursive: true });
-        writeFileAtomic(path, JSON.stringify(committed), { mode: 0o600 });
+        writeReceipt(key, nativeThreadId, committed);
       };
   return { deliverVolatile, hadVolatile, deliverRoster, hadRoster, commitVolatile, resetSession: false };
 }

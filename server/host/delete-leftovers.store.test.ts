@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +9,7 @@ import { journalFile } from "../memory-journal.ts";
 import * as mdb from "../message-db.ts";
 import { Store } from "../store.ts";
 import { createAttachmentReferences } from "../attachment-references.ts";
+import { deleteCodexInstructionReceipts, syncCodexInstructions } from "../drivers/codex-instructions.ts";
 import { createConversationFolderCleanup, deleteTimeCleanup } from "./conversation-folder-cleanup.ts";
 import { createDeleteLeftovers, engineSessionFolders, type DeleteLeftoversDeps } from "./delete-leftovers.ts";
 import { memoryLayerRecords } from "./team-member-left.ts";
@@ -33,6 +35,7 @@ function fixture(over: Partial<Omit<DeleteLeftoversDeps, "store">> & { store?: S
     deleteAttachments: (names) => { for (const name of names) rmSync(join(DATA_DIR, "attachments", name)); },
     engineFolders: () => engineSessionFolders(DATA_DIR, [{ HOME }]),
     layers: memoryLayerRecords,
+    deleteInstructionReceipts: deleteCodexInstructionReceipts,
     defer: () => {},
     warn: (line) => { warnings.push(line); },
     ...over,
@@ -60,6 +63,50 @@ describe("deleting through the store", () => {
     await leftovers.flush();
     expect(Object.values(files).filter(existsSync)).toEqual([]);
     expect(existsSync(made)).toBe(true);
+  });
+
+  it("removes a deleted conversation's codex instruction receipt and keeps another conversation's", async () => {
+    const { store, bot, task, leftovers } = fixture();
+    const other = store.createBot({ name: "Ledger" });
+    const otherTask = store.createTask(other.id, "Other", false)!;
+    const mine = `Conversation marker ${randomUUID()}.`;
+    const theirs = `Other conversation marker ${randomUUID()}.`;
+    await syncCodexInstructions(task.threadId, "native-mine", mine, "", false, vi.fn().mockResolvedValue({}), false, true, { layout: [["persona", mine.length, "Identity"]] });
+    await syncCodexInstructions(otherTask.threadId, "native-other", theirs, "", false, vi.fn().mockResolvedValue({}), false, true, { layout: [["persona", theirs.length, "Identity"]] });
+    const receipts = () => readdirSync(join(DATA_DIR, "codex-instructions")).map((name) => readFileSync(join(DATA_DIR, "codex-instructions", name), "utf8")).join("\n");
+    expect(receipts()).toContain(mine);
+    expect(store.deleteTask(bot.id, task.threadId)).not.toBeNull();
+    await leftovers.flush();
+    expect(receipts()).not.toContain(mine);
+    expect(receipts()).toContain(theirs);
+  });
+
+  it("removes a legacy codex receipt through the deleted conversation's recorded native session", async () => {
+    const { store, bot, task, leftovers } = fixture();
+    store.setResumeCursor(bot.id, "codex", "native-legacy", task.threadId);
+    const path = join(DATA_DIR, "codex-instructions", `${createHash("sha256").update(JSON.stringify([task.threadId, "native-legacy"])).digest("hex")}.sha256`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, JSON.stringify({ instructions: createHash("sha256").update("older rules").digest("hex"), injected: 12 }), { mode: 0o600 });
+    expect(store.deleteTask(bot.id, task.threadId)).not.toBeNull();
+    await leftovers.flush();
+    expect(existsSync(path)).toBe(false);
+  });
+
+  it("does not let a late codex receipt write recreate a deleted conversation's receipt", async () => {
+    const { store, bot, task, leftovers } = fixture();
+    const first = `First marker ${randomUUID()}.`;
+    const late = `Late marker ${randomUUID()}.`;
+    await syncCodexInstructions(task.threadId, "native-mine", first, "", false, vi.fn().mockResolvedValue({}), false, true, { layout: [["persona", first.length, "Identity"]] });
+    let finish!: () => void;
+    const request = vi.fn().mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const pending = syncCodexInstructions(task.threadId, "native-mine", late, "", true, request, false, true, { layout: [["persona", late.length, "Identity"]] });
+    expect(store.deleteTask(bot.id, task.threadId)).not.toBeNull();
+    await leftovers.flush();
+    finish();
+    const result = await pending;
+    result.commitVolatile?.();
+    const receipts = readdirSync(join(DATA_DIR, "codex-instructions")).map((name) => readFileSync(join(DATA_DIR, "codex-instructions", name), "utf8")).join("\n");
+    expect(receipts).not.toContain(late);
   });
 
   it("keeps an upload a conversation that stays also shows", async () => {
